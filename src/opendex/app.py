@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from PyQt6.QtCore import (QAbstractListModel, QEvent, QFileSystemWatcher, QItemSelectionModel, QMimeData,
+from PyQt6.QtCore import (QAbstractListModel, QEvent, QFileSystemWatcher, QItemSelection, QItemSelectionModel, QMimeData,
                           QModelIndex, QObject, QPoint, QProcess, QProcessEnvironment, QRect, QRunnable,
                           QSize, Qt, QThreadPool, QTimer, QUrl, pyqtSignal)
 from PyQt6.QtGui import (QColor, QDesktopServices, QDrag, QFont, QIcon, QImage, QKeySequence,
@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QChe
                              QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabBar, QToolButton, QTreeView,
                              QVBoxLayout, QWidget)
 
-from . import archive, blender, online, paths, scan
+from . import archive, batch, blender, online, paths, scan
 from .library import TYPES, Library, search
 from .look import files as look_files
 from .look.client import Look
@@ -77,7 +77,8 @@ class Work(QObject):
                 self.done.emit(*result)
             except RuntimeError:
                 pass
-        threading.Thread(target=run, daemon=True).start()
+        # Not right away: fn may use the name this gets, which is only there after __init__
+        QTimer.singleShot(0, lambda: threading.Thread(target=run, daemon=True).start())
 
 
 # ---- the grid --------------------------------------------------------------------------------
@@ -558,13 +559,13 @@ class Browser(QWidget):
         keep = {a.id for a in self.grid.chosen()}
         top = self.grid.verticalScrollBar().value()
         self.cards.set_items(items)
-        if keep:
-            sel = self.grid.selectionModel()
-            for id_ in keep:
-                row = self.cards.row_of(id_)
-                if row >= 0:
-                    sel.select(self.cards.index(row), QItemSelectionModel.SelectionFlag.Select)
-                    sel.setCurrentIndex(self.cards.index(row), QItemSelectionModel.SelectionFlag.NoUpdate)
+        rows = [r for r in map(self.cards.row_of, keep) if r >= 0]
+        if rows:
+            sel, marked = self.grid.selectionModel(), QItemSelection()
+            for row in rows:
+                marked.select(self.cards.index(row), self.cards.index(row))
+            sel.setCurrentIndex(self.cards.index(rows[-1]), QItemSelectionModel.SelectionFlag.NoUpdate)
+            sel.select(marked, QItemSelectionModel.SelectionFlag.Select)
         self.grid.verticalScrollBar().setValue(top)
         self.empty.setText(empty)
         self.stack.setCurrentIndex(0 if items else 1)
@@ -780,7 +781,6 @@ class Window(QMainWindow):
         b.sort.addItem("Name", "name")
         b.sort.activated.connect(lambda: self.apply_online())
         b.cards.checked = lambda it: self.have(it)
-        b.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         b.grid.seen.connect(self.want_online)
         b.grid.drag.connect(self.drag_online)
         b.grid.look.connect(self.open_online)
@@ -809,6 +809,24 @@ class Window(QMainWindow):
                   self.o_open, self.o_page):
             lay.addWidget(w)
         lay.addStretch(1)
+        # many at once: what's selected, or everything the search shows
+        self.m_size = QComboBox(toolTip="Assets that don't come in this size are taken a size smaller")
+        for k in (1, 2, 4, 8):
+            self.m_size.addItem(f"Up to {k}K", k)
+        self.m_size.setCurrentIndex(max(0, self.m_size.findData(self.settings.get("many_size", 2))))
+        self.m_size.activated.connect(lambda: self.keep("many_size", self.m_size.currentData()))
+        self.m_get = QPushButton(QIcon.fromTheme("download"), "")
+        self.m_get.clicked.connect(self.download_many)
+        self.m_text = QLabel(wordWrap=True)
+        self.m_bar = QProgressBar()
+        self.m_stop = QPushButton("Stop")
+        self.m_stop.clicked.connect(lambda: self.many and self.many.set())
+        for w in (self.m_size, self.m_get, self.m_text, self.m_bar, self.m_stop):
+            lay.addWidget(w)
+        for w in (self.m_text, self.m_bar, self.m_stop):
+            w.hide()
+        self.many, self.many_left, self.many_said = None, [], ""
+        right.setMinimumWidth(210)
         split = QSplitter()
         split.addWidget(b)
         split.addWidget(right)
@@ -852,7 +870,7 @@ class Window(QMainWindow):
     def progress(self, left):
         if self.tabs.currentIndex() == 1:
             n = self.web.cards.rowCount()
-            self.status.setText(f"{n:,} free assets" if n else "")
+            self.status.setText("  ·  ".join(filter(None, (f"{n:,} free assets" if n else "", self.many_said))))
             return
         n = self.local.cards.rowCount()
         parts = [f"{n:,} asset{'' if n == 1 else 's'}"] if self.roots else []
@@ -860,6 +878,8 @@ class Window(QMainWindow):
             parts.append("looking through your folders…")
         if left:
             parts.append(f"making previews, {left:,} left")
+        if self.many_said:
+            parts.append(self.many_said)
         if self.look.text():
             parts.append(self.look.text())
         self.status.setText("  ·  ".join(parts))
@@ -1536,6 +1556,7 @@ class Window(QMainWindow):
                 else:
                     self.items[name] = result[0]
                 self.apply_online()
+                self.offer_rest()
             Work(self, online.LISTS[name], done)
         self.apply_online()
 
@@ -1609,13 +1630,18 @@ class Window(QMainWindow):
 
     def online_details(self):
         chosen = self.web.grid.chosen()
-        item = self.o_item = chosen[0] if chosen else None
+        item = self.o_item = chosen[0] if len(chosen) == 1 else None
+        for w in (self.m_size, self.m_get):
+            w.setVisible(item is None and self.many is None and self.web.cards.rowCount() > 0)
         for w in (self.o_picture, self.o_info, self.o_page):
             w.setVisible(item is not None)
         for w in (self.o_size, self.o_get, self.o_bar, self.o_stop, self.o_open):
             w.hide()
         if not item:
-            self.o_name.setText("Everything here is free to use for anything, also to sell (CC0).")
+            n = len(chosen) or self.web.cards.rowCount()
+            self.o_name.setText(f"{n:,} selected" if chosen else
+                                "Everything here is free to use for anything, also to sell (CC0).")
+            self.m_get.setText(f"Download {n:,}…" if chosen else f"Download all {n:,} shown…")
             return
         self.o_name.setText(item.name)
         self.o_info.setText(item.subtitle())
@@ -1683,22 +1709,154 @@ class Window(QMainWindow):
                 if not isinstance(error, online.Stopped):
                     self.bar.say(f"{item.name} couldn't be downloaded. {online.explain(error)}")
             else:
-                places = self.settings.get("downloaded")
-                places = places if isinstance(places, dict) else {}
-                places[item.id] = folder
-                self.keep("downloaded", places)
-                inside = next((r for r in self.roots if folder.startswith(r + "/")), None)
-                if inside:
-                    self.start_scan([inside])
-                else:
-                    self.roots.append(root)
-                    self.keep("folders", self.roots)
-                    self.start_scan([root])
-                self.web.grid.viewport().update()
+                self.note_download({item.id: folder}, root)
             self.online_details()
         work = Work(self, lambda: online.download(item, choice, root, progress, stop.is_set), done, step)
         self.o_bar.setRange(0, 0)
         self.online_details()
+
+    def note_download(self, folders, root):
+        """folders: {item id: folder} that were just downloaded below root."""
+        places = self.settings.get("downloaded")
+        places = places if isinstance(places, dict) else {}
+        places.update(folders)
+        self.keep("downloaded", places)
+        inside = next((r for r in self.roots if root == r or root.startswith(r + "/")), None)
+        if not inside:
+            self.roots.append(root)
+            self.keep("folders", self.roots)
+        self.start_scan([inside or root])
+        self.web.grid.viewport().update()
+
+    # many at once
+    def download_many(self, *a, items=None):
+        """Adds up the sizes, asks, and downloads one after another."""
+        if self.many:
+            return
+        items = items or self.web.grid.chosen() or list(self.web.cards.items)
+        new = [i for i in items if not self.have(i) and i.id not in self.jobs]
+        if not new:
+            self.bar.say("You already have all of these.")
+            return
+        stop = self.many = threading.Event()
+        limit = self.m_size.currentData()
+        self.many_show("Adding up the sizes…", 0, len(new))
+
+        def done(result, error):
+            self.many_end()
+            if error:
+                if not isinstance(error, online.Stopped):
+                    self.bar.say(online.explain(error))
+                return
+            plan, bad = result
+            if plan and self.ask_many(plan, len(items) - len(new)):
+                self.fetch_many(plan)
+        work = Work(self, lambda: batch.sizes(new, limit, self.o_cache, lambda n: work.step.emit(n), stop.is_set),
+                    done, lambda n: self.many is stop and self.many_show(
+                        f"Adding up the sizes… {n:,} of {len(new):,}", n, len(new)))
+
+    def ask_many(self, plan, had):
+        size, free, root = batch.total(plan), batch.room(self.target()), self.target()
+        n = len(plan)
+        what = f"{n:,} asset{'' if n == 1 else 's'}, {size_text(size)}"
+        if size > free:
+            QMessageBox.information(self, "OpenDex", f"That's {what}, and there's only room for "
+                                    f"{size_text(free)} in {root}.\n\nPick a smaller size or fewer assets.")
+            return False
+        box = QMessageBox(QMessageBox.Icon.Question, "OpenDex", f"Download {what}?", parent=self)
+        box.setInformativeText(f"They go into {root}, where {size_text(free)} is free." + (
+            f" The {had:,} you already have {'is' if had == 1 else 'are'} left out." if had else "")
+            + " They come one after another, and you can stop at any time.")
+        yes = box.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def fetch_many(self, plan):
+        stop = self.many = threading.Event()
+        root, size, n = self.target(), batch.total(plan), len(plan)
+        begun, said, fresh = time.monotonic(), {"at": 0, "scan": time.monotonic()}, {}
+        self.keep("downloads_left", [i.id for i, _ in plan])
+
+        def step(p):
+            if isinstance(p[0], str):           # an asset is there
+                fresh[p[0]] = p[1]
+                if time.monotonic() - said["scan"] > 20:
+                    said["scan"] = time.monotonic()
+                    self.note_many(fresh, root)
+                return
+            if self.many is not stop:
+                return
+            at, done = p
+            text = f"Downloading {min(at + 1, n):,} of {n:,}  ·  {size_text(done)} of {size_text(size)}"
+            gone = time.monotonic() - begun
+            if gone > 10 and done:
+                text += f"  ·  {batch.time_text(gone * (size - done) / done)} left"
+            self.many_show(text, done, size)
+
+        def progress(at, done):
+            if time.monotonic() - said["at"] > 0.3:
+                said["at"] = time.monotonic()
+                work.step.emit((at, done))
+
+        def done(result, error):
+            self.many_end()
+            failed, left, why = result or ([], [i for i, _ in plan if i.id not in fresh], error)
+            if fresh:
+                self.note_many(fresh, root)
+            got = n - len(failed) - len(left)
+            self.keep("downloads_left", [i.id for i in left])
+            text = f"{got:,} of {n:,} downloaded." if failed or left else \
+                f"{'Both are' if n == 2 else 'It is' if n == 1 else f'All {n:,} are'} downloaded and in My assets."
+            if why:
+                text += " " + online.explain(why)
+            if failed:
+                text += f" The website didn't give out {', '.join(i.name for i in failed[:3])}" + (
+                    f" and {len(failed) - 3:,} more." if len(failed) > 3 else ".")
+            again = left or failed
+            self.bar.say(text, "Go on" if left else "Try again" if failed else "",
+                         lambda: (self.bar.hide(), self.download_many(items=again)),
+                         lambda: self.keep("downloads_left", []))
+        work = Work(self, lambda: batch.run(plan, root, progress, lambda i, f: work.step.emit((i.id, f)),
+                                            stop.is_set), done, step)
+        step((0, 0))
+
+    def note_many(self, fresh, root):
+        self.note_download(fresh, root)
+        left = self.settings.get("downloads_left") or []
+        self.keep("downloads_left", [i for i in left if i not in fresh])
+        fresh.clear()
+
+    def many_show(self, text, at, of):
+        self.many_said = text
+        self.m_text.setText(text)
+        self.m_bar.setRange(0, 1000)
+        self.m_bar.setValue(int(1000 * at / of) if of else 0)
+        if self.m_bar.isHidden():
+            for w in (self.m_text, self.m_bar, self.m_stop):
+                w.show()
+            self.online_details()
+        self.progress(self.previews.waiting())
+
+    def many_end(self):
+        self.many, self.many_said = None, ""
+        for w in (self.m_text, self.m_bar, self.m_stop):
+            w.hide()
+        self.online_details()
+        self.progress(self.previews.waiting())
+
+    def offer_rest(self):
+        """The app was closed in the middle of many downloads."""
+        ids = self.settings.get("downloads_left")
+        if self.many or self.loading or not isinstance(ids, list) or not ids or self.many_left is None:
+            return
+        self.many_left = None                   # once
+        wanted = set(map(str, ids))
+        items = [i for part in self.items.values() for i in part if i.id in wanted and not self.have(i)]
+        if items:
+            self.bar.say(f"{len(items):,} downloads are left from last time.", "Go on",
+                         lambda: (self.bar.hide(), self.download_many(items=items)),
+                         lambda: self.keep("downloads_left", []))
 
     def stop_download(self):
         if self.o_item and self.o_item.id in self.jobs:
@@ -1737,8 +1895,9 @@ class Window(QMainWindow):
             self.bar.say("Download it first, then drag it out.")
 
     def closeEvent(self, e):
-        for stop in self.jobs.values():
-            stop.set()
+        for stop in [*self.jobs.values(), self.many]:
+            if stop:
+                stop.set()
         if self.scanner:
             self.scanner.finished.disconnect()
             self.scanner.kill()
