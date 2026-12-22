@@ -13,13 +13,14 @@ TYPE_LABEL = {"material": "PBR material", "model": "Model", "hdri": "HDRI", "pro
 
 class Asset:
     __slots__ = ("name", "type", "ext", "dir", "root", "files", "preview", "mtime", "size", "low",
-                 "where")
+                 "where", "key")
 
     def __init__(self, d, dir_, root, where):
         self.name, self.type, self.ext = d["name"], d["type"], d["ext"]
         self.dir, self.root, self.files, self.preview = dir_, root, d["files"], d["preview"]
         self.mtime, self.size = d.get("mtime", 0), d.get("size", 0)
         self.low, self.where = self.name.lower().replace("_", " "), where
+        self.key = None                         # its name in search by look, made when needed
 
     @property
     def main(self):
@@ -116,12 +117,15 @@ class Library:
         return total
 
 
-def search(assets, text, type_=None, ext=None, sort="name", reverse=False):
+def search(assets, text, type_=None, ext=None, sort="name", reverse=False, labels=None, looks=None):
+    """labels: gives an asset's labels. looks: {asset key: how well it fits}, best shown first,
+    after everything that has the words in its name, folder or labels."""
     if type_:
         assets = [a for a in assets if a.type == type_]
     if ext:
         assets = [a for a in assets if a.ext == ext]
     words = text.lower().replace("_", " ").split()
+    alike = []
     if words:
         named, placed = [], []
         for a in assets:
@@ -135,12 +139,21 @@ def search(assets, text, type_=None, ext=None, sort="name", reverse=False):
             both = low + "/" + a.where
             if all(w in both for w in words):
                 placed.append(a)
+                continue
+            if labels:
+                both += "/" + labels(a)
+                if all(w in both for w in words):
+                    placed.append(a)
+                elif looks and a.key in looks:
+                    alike.append(a)
     else:
         named, placed = list(assets), []
     key = {"name": lambda a: a.low, "newest": lambda a: -a.mtime, "size": lambda a: -a.size}[sort]
     for part in (named, placed):        # names that match come before folders that match
         part.sort(key=key, reverse=reverse)
-    return named + placed
+    if alike:
+        alike.sort(key=lambda a: -looks[a.key])
+    return named + placed + alike
 
 
 # ---- a model's textures -----------------------------------------------------------------

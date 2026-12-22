@@ -23,8 +23,10 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCom
 
 from . import blender, online, paths, scan
 from .library import TYPES, Library, search
+from .look import files as look_files
+from .look.client import Look
 from .render import TOO_BIG, Page, Previews, smallest, spec_for
-from .server import Server, tiny
+from .server import QT_IMAGES, Server, tiny
 
 CARD = 168
 CHECK_EVERY = 5 * 60            # seconds between looks for new files, and only while in use
@@ -463,6 +465,11 @@ class Browser(QWidget):
         row = QHBoxLayout()
         self.search.setMinimumWidth(150)
         row.addWidget(self.search, 1)
+        self.photo = QToolButton(icon=QIcon.fromTheme("camera-photo"), toolTip="Search with a picture")
+        if self.photo.icon().isNull():
+            self.photo.setText("Picture…")
+        self.photo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        row.addWidget(self.photo)
         self.kinds = QButtonGroup(self)
         self.kinds.setExclusive(False)
         for key, label in types:
@@ -523,6 +530,15 @@ class Window(QMainWindow):
         self.previews = Previews(self.server, self)
         self.previews.ready.connect(self.picture)
         self.previews.left.connect(self.progress)
+        self.look = Look(self.previews, self.settings, self)
+        self.look.labelled.connect(self.new_labels)
+        self.look.answered.connect(self.look_answer)
+        self.look.status.connect(lambda: self.progress(self.previews.waiting()))
+        self.look_id, self.looks = 0, {}        # {"text" or "like": ..., "mine": {}, "web": {}}
+        self.getting = None                     # the download, while there is one
+        self.look_soon = QTimer(self, singleShot=True, interval=350)
+        self.look_soon.timeout.connect(self.ask_look)
+        self.look_shown = QTimer(self, singleShot=True, interval=30000)     # labels come in all the time
         self.online_ready.connect(self.online_picture)
         self.scanner, self.again, self.buffer = None, [], b""
         self.folder = ""
@@ -547,6 +563,10 @@ class Window(QMainWindow):
         self.blender_button = QPushButton("Set up Blender", flat=True)
         self.blender_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.blender_button.clicked.connect(self.setup_blender)
+        self.look_button = QPushButton("", flat=True)
+        self.look_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.look_button.clicked.connect(self.look_menu)
+        self.statusBar().addPermanentWidget(self.look_button)
         self.statusBar().addPermanentWidget(self.blender_button)
         self.viewer = Viewer(self.server, middle)
         self.viewer.move.connect(self.step)
@@ -566,6 +586,9 @@ class Window(QMainWindow):
         QApplication.instance().applicationStateChanged.connect(self.in_use)
         QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
 
+        self.setAcceptDrops(True)
+        self.look.start()
+        self.look_state()
         if self.roots:
             try:
                 db = scan.open_index()
@@ -603,7 +626,8 @@ class Window(QMainWindow):
         self.local = Browser(TYPES, "Search your assets  (Ctrl+F)")
         b = self.local
         b.changed = self.apply
-        b.search.textChanged.connect(lambda: self.typing.start())
+        b.search.textChanged.connect(lambda: (self.typing.start(), self.typed()))
+        b.photo.clicked.connect(self.pick_photo)
         b.search.returnPressed.connect(b.grid.setFocus)
         b.ext.addItem("All files", None)
         b.ext.activated.connect(lambda: self.apply())
@@ -643,6 +667,9 @@ class Window(QMainWindow):
         self.d_picture.setFixedHeight(220)
         self.d_info = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.d_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.d_labels = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText,
+                               toolTip="What OpenDex sees in it. Click one to find more.")
+        self.d_labels.linkActivated.connect(self.local.search.setText)
         self.d_size = QComboBox(toolTip="Texture size to use when you drag it out")
         self.d_size.activated.connect(lambda: self.keep("texture_size", self.d_size.currentData()))
         self.d_show = QPushButton(QIcon.fromTheme("document-open-folder"), "Show in folder")
@@ -652,7 +679,7 @@ class Window(QMainWindow):
         right = QWidget()
         lay = QVBoxLayout(right)
         lay.setContentsMargins(0, 0, 0, 0)
-        for w in (self.d_picture, self.d_name, self.d_info, self.d_size, self.d_show, self.d_files, self.d_hint):
+        for w in (self.d_picture, self.d_name, self.d_info, self.d_labels, self.d_size, self.d_show, self.d_files, self.d_hint):
             lay.addWidget(w, 1 if w is self.d_files else 0)
         self.d_asset = None
 
@@ -671,7 +698,8 @@ class Window(QMainWindow):
                            "Search free textures, models and HDRIs  (Ctrl+F)")
         b = self.web
         b.changed = self.apply_online
-        b.search.textChanged.connect(lambda: self.apply_online())
+        b.search.textChanged.connect(lambda: (self.apply_online(), self.typed()))
+        b.photo.clicked.connect(self.pick_photo)
         b.ext.addItem("All sites", None)
         for s in online.SOURCES:
             b.ext.addItem(s, s)
@@ -761,6 +789,8 @@ class Window(QMainWindow):
             parts.append("looking through your folders…")
         if left:
             parts.append(f"making previews, {left:,} left")
+        if self.look.text():
+            parts.append(self.look.text())
         self.status.setText("  ·  ".join(parts))
 
     # -- folders
@@ -881,6 +911,9 @@ class Window(QMainWindow):
         self.looked = time.monotonic()
         self.watch_folders()
         self.progress(self.previews.waiting())
+        if self.lib.all() and not self.look.on and not self.settings.get("look_asked") and not self.bar.isVisible() \
+                and self.isVisible():
+            self.offer_look()
         if self.again:
             roots, self.again = [r for r in self.again if r in self.roots], []
             QTimer.singleShot(500, lambda: self.start_scan(roots))
@@ -906,6 +939,7 @@ class Window(QMainWindow):
         for e in sorted(exts):
             box.addItem(f"{e.upper()} ({exts[e]:,})", e)
         box.setCurrentIndex(max(0, box.findData(now)))
+        self.look.feed(self.lib.all())
         self.apply()
         self.web.grid.viewport().update()
 
@@ -982,7 +1016,17 @@ class Window(QMainWindow):
     def apply(self):
         b = self.local
         text = b.search.text()
-        items = search(self.lib.under(self.folder), text, b.type, b.ext.currentData(), b.sort.currentData())
+        looks = self.looks
+        if "like" in looks:                     # only what looks like a picture, the closest first
+            fits = looks["mine"]
+            items = [a for a in search(self.lib.under(self.folder), "", b.type, b.ext.currentData())
+                     if self.look.key(a) in fits]
+            items = sorted(items, key=lambda a: -fits[a.key])[:100]
+            text = looks["like"]
+        else:
+            items = search(self.lib.under(self.folder), text, b.type, b.ext.currentData(), b.sort.currentData(),
+                           labels=self.look.labels_of if self.look.on else None,
+                           looks=looks.get("mine") if looks.get("text") == text.strip() else None)
         if text.strip() or b.type or b.ext.currentData():
             empty = "Nothing found."
             if self.folder:
@@ -998,6 +1042,10 @@ class Window(QMainWindow):
         self.progress(self.previews.waiting())
 
     def picture(self, id_, img):
+        if id_ == self.previews.extra:
+            self.previews.extra = None
+            if self.local.cards.row_of(id_) < 0 or id_ not in {a.id for a in self.local.grid.on_screen()}:
+                return                          # nobody is looking at it: don't keep it in memory
         self.local.cards.set_picture(id_, img)
         if self.d_asset and self.d_asset.id == id_:
             self.details_picture()
@@ -1007,12 +1055,18 @@ class Window(QMainWindow):
         self.d_picture.setPixmap(pic.scaled(260, 216, Qt.AspectRatioMode.KeepAspectRatio,
                                             Qt.TransformationMode.SmoothTransformation) if pic else QPixmap())
 
+    def details_labels(self):
+        words = self.look.labels_of(self.d_asset) if self.d_asset else ""
+        self.d_labels.setText(" · ".join(f'<a href="{w}">{w}</a>' for w in words.split(", ")))
+        self.d_labels.setVisible(bool(words))
+
     def details(self):
         chosen = self.local.grid.chosen()
         a = self.d_asset = chosen[0] if len(chosen) == 1 else None
         for w in (self.d_picture, self.d_info, self.d_show, self.d_files, self.d_hint):
             w.setVisible(a is not None)
         self.d_size.hide()
+        self.details_labels()
         self.d_files.clear()
         if not a:
             self.d_name.setText(f"{len(chosen)} selected" if chosen else
@@ -1072,6 +1126,7 @@ class Window(QMainWindow):
         m = QMenu(self)
         if len(items) == 1:
             m.addAction(QIcon.fromTheme("view-preview"), "Look at it  (Space)", self.open_viewer)
+            m.addAction(QIcon.fromTheme("edit-find"), "Find ones that look like this", lambda: self.find_like(a))
             m.addAction(QIcon.fromTheme("document-open"), "Open with its program",
                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(a.main)))
             m.addAction(QIcon.fromTheme("document-open-folder"), "Show in folder", lambda: reveal(a.main))
@@ -1114,6 +1169,157 @@ class Window(QMainWindow):
             else:
                 self.offer_blender()
         start_drag(self.local.grid, [f for a in items for f in self.plain_files(a)], pic)
+
+    # -- search by look
+    def look_state(self):
+        self.look_button.setText("Search by look: " + (
+            "getting ready…" if self.getting else "off" if not self.look.on else
+            "paused" if self.look.paused else "on"))
+
+    def look_menu(self):
+        if self.getting:
+            self.bar.show()
+        elif not self.look.on:
+            self.offer_look()
+        else:
+            m = QMenu(self)
+            if self.look.paused:
+                m.addAction("Go on labelling my assets", lambda: self.pause_look(False))
+            else:
+                m.addAction("Pause labelling", lambda: self.pause_look(True))
+            m.addAction("Turn off and delete its files", self.drop_look)
+            m.exec(self.look_button.mapToGlobal(QPoint(0, -m.sizeHint().height())))
+
+    def pause_look(self, on):
+        self.keep("look_paused", on)
+        self.look.pause(on)
+        self.look_state()
+
+    def offer_look(self):
+        self.bar.say("Search by look finds “mossy rock” or a photo of it even when the file is called IMG_0231. "
+                     "It labels your assets on this computer, slowly in the background. It needs a "
+                     f"{look_files.download_size() >> 20} MB download once, and nothing of yours is sent anywhere.",
+                     "Turn it on", self.get_look, lambda: self.keep("look_asked", True))
+
+    def get_look(self):
+        if self.getting:
+            return
+        stop = self.getting = threading.Event()
+        said = {"at": 0}
+
+        def progress(done, total):
+            if time.monotonic() - said["at"] > 0.2:
+                said["at"] = time.monotonic()
+                work.step.emit((done, total))
+
+        def step(p):
+            if self.getting is stop and not stop.is_set():
+                self.bar.say(f"Getting search by look ready: {100 * p[0] // max(1, p[1])}% of {size_text(p[1])}",
+                             "Cancel", stop.set)
+
+        def done(result, error):
+            self.getting = None
+            if isinstance(error, online.Stopped):
+                self.bar.hide()
+            elif error:
+                self.bar.say(f"Search by look couldn't be set up. {online.explain(error)}", "Try again", self.get_look)
+            else:
+                self.keep("look", True)
+                self.keep("look_asked", True)
+                self.look.start()
+                self.look.feed(self.lib.all())
+                self.bar.say("Search by look is on. Type what something looks like, or click the camera to search "
+                             "with a picture. Your own assets are added one by one.")
+            self.look_state()
+        self.bar.say("Getting search by look ready…", "Cancel", stop.set)
+        work = Work(self, lambda: look_files.download(progress, stop.is_set), done, step)
+        self.look_state()
+
+    def drop_look(self):
+        self.look.stop()
+        self.keep("look", False)
+        self.looks = {}
+        look_files.remove()
+        self.apply()
+        self.look_state()
+
+    def new_labels(self):
+        self.details_labels()
+        if self.browser() is self.local and self.local.search.text().strip() and "like" not in self.looks \
+                and not self.look_shown.isActive():
+            self.look_shown.start()
+            self.apply()
+
+    def typed(self):
+        if "like" in self.looks:
+            self.looks = {}
+            self.bar.hide()
+        if self.look.on:
+            self.look_soon.start()
+
+    def ask_look(self):
+        text = self.browser().search.text().strip()
+        if self.look.on and len(text) > 2 and self.looks.get("text") != text:
+            self.look_id = self.look.ask(text=text)
+            self.look_for = {"text": text}
+
+    def look_answer(self, m):
+        if m["id"] != self.look_id:
+            return
+        if "error" in m:
+            if "like" in self.look_for:
+                self.bar.say(m["error"])
+            return
+        self.looks = {**self.look_for, "mine": dict(m["mine"]), "web": dict(m["web"])}
+        if "like" in self.looks:
+            self.bar.say(f"Looks like: {self.looks['like']}", "Show everything again", self.end_like, self.end_like)
+        self.apply()
+        self.apply_online()
+
+    def end_like(self):
+        self.looks = {}
+        self.bar.hide()
+        self.apply()
+        self.apply_online()
+
+    def find_like(self, asset):
+        self.start_like(asset.name, key=self.look.key(asset))
+
+    def start_like(self, name, **question):
+        if not self.look.on:
+            self.offer_look()
+            return
+        for b in (self.local, self.web):        # words and a picture together would only confuse
+            b.search.clear()
+        self.look_soon.stop()
+        self.look_id = self.look.ask(**question)
+        self.look_for = {"like": name}
+        self.bar.say("Looking…")
+
+    def pick_photo(self):
+        if not self.look.on:
+            self.offer_look()
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Search with a picture", os.path.expanduser("~"),
+                                              "Pictures (" + " ".join("*" + e for e in sorted(QT_IMAGES)) + ")")
+        if path:
+            self.start_like(os.path.basename(path), picture=path)
+
+    @staticmethod
+    def dropped(e):
+        urls = e.mimeData().urls() if e.source() is None else []
+        path = urls[0].toLocalFile() if len(urls) == 1 else ""
+        return path if os.path.splitext(path)[1].lower() in QT_IMAGES else ""
+
+    def dragEnterEvent(self, e):
+        if self.dropped(e):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        path = self.dropped(e)
+        if path:
+            e.acceptProposedAction()
+            self.start_like(os.path.basename(path), picture=path)
 
     # -- the big viewer
     def open_viewer(self):
@@ -1193,8 +1399,19 @@ class Window(QMainWindow):
         words = b.search.text().lower().split()
         site = b.ext.currentData()
         items = [i for name, part in self.items.items() if not site or site == name for i in part
-                 if (not b.type or i.type == b.type) and all(w in i.low for w in words)]
-        if b.sort.currentData() == "name":
+                 if not b.type or i.type == b.type]
+        looks, alike = self.looks, []
+        if "like" in looks:
+            fits, words = looks["web"], []
+            items = sorted((i for i in items if i.id in fits), key=lambda i: -fits[i.id])[:100]
+        elif words:
+            fits = looks.get("web", {}) if looks.get("text") == b.search.text().strip() else {}
+            alike = sorted((i for i in items if i.id in fits and not all(w in i.low for w in words)),
+                           key=lambda i: -fits[i.id])
+            items = [i for i in items if all(w in i.low for w in words)]
+        if "like" in looks:
+            pass
+        elif b.sort.currentData() == "name":
             items.sort(key=lambda i: i.name.lower())
         else:                                   # each site newest first, taking turns
             place, turn = {}, {}
@@ -1202,7 +1419,7 @@ class Window(QMainWindow):
                 turn[i.source] = turn.get(i.source, 0) + 1
                 place[i.id] = turn[i.source]
             items.sort(key=lambda i: (place[i.id], i.source))
-        b.show_items(items, "Loading…" if self.loading else "Nothing found." if self.items else
+        b.show_items(items + alike, "Loading…" if self.loading else "Nothing found." if self.items else
                      "The free libraries can't be reached right now.")
         self.online_details()
         if self.tabs.currentIndex() == 1:
@@ -1377,6 +1594,9 @@ class Window(QMainWindow):
             self.scanner.finished.disconnect()
             self.scanner.kill()
             self.scanner.waitForFinished(2000)
+        if self.getting:
+            self.getting.set()
+        self.look.close()
         self.previews.pause(True)
         super().closeEvent(e)
 

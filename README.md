@@ -11,6 +11,11 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 - **Previews** of materials, models (FBX, OBJ, glTF, STL, PLY, DAE, USD), HDRIs and .blend files.
   A model whose texture paths are broken gets the textures lying near it.
 - **Search** as you type, over everything at once.
+- **Search by look** (off until you turn it on): a small AI model on your computer looks at your
+  assets and labels them, so "mossy rock" finds the right one even when the file is called
+  `IMG_0231`. Click a label to find more like it, click the camera or drop a picture on the window to
+  find what looks like it, in your own assets and the free online ones. It only looks, it never makes
+  pictures, and nothing of yours is sent anywhere.
 - **Space** opens an asset big: turn it around, see a texture tiled, look at each map.
 - **Drag into Blender** (4.2 or newer): a texture becomes a finished material on the object under
   the mouse, a model lands where you drop it with its textures, an HDRI lights the scene.
@@ -23,7 +28,11 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 - Only what's on screen gets a preview, one at a time, with a rest after each. It's made once and
   kept on the drive.
 - The 3D view is closed when it isn't used, and the graphics card only draws when something moves.
-- With the window in the background or minimised it does nothing. No service, no autostart.
+- With the window in the background or minimised it does nothing, except labelling if you turned on
+  search by look. No service, no autostart.
+- Labelling is done once for each asset, by a program of its own with the lowest priority that works a
+  third of the time on one processor core. It waits while the computer is busy or on battery, can be
+  paused, and closes itself when it's done.
 - Reading folders runs at the lowest processor and drive priority, and skips folders that didn't change.
 - Textures go into Blender at 2K unless you pick a bigger size.
 - Files that would fill the memory (a 16K HDRI, a 400 MB model) aren't opened, only listed.
@@ -37,6 +46,8 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 | `src/opendex/library.py` | search, and finding a model's textures |
 | `src/opendex/render.py`, `web/` | previews and the 3D viewer (three.js) |
 | `src/opendex/online.py` | Poly Haven and ambientCG |
+| `src/opendex/look/` | search by look: `worker.py` does the work, `client.py` is the window's side |
+| `tools/` | how its model is made and what it learned about 3D assets |
 | `src/opendex/app.py` | the window |
 | `blender/opendex_drop` | the Blender add-on |
 
@@ -45,6 +56,17 @@ A map isn't recognised? Add the word to `_WORDS` in `naming.py` and raise `RULES
 Run it from here with `src/opendex-app`, and the tests with
 `python3 -m unittest discover -s tests` and `QT_QPA_PLATFORM=offscreen python3 tests/smoke.py`.
 
+## The model for search by look
+
+[SigLIP 2](https://arxiv.org/abs/2502.14786) base (patch 32, 256 pixels) from Google, in 8 bits, plus one step
+learned from the CC0 pictures and labels of Poly Haven and ambientCG (`tools/train-look.py`). Tested on assets it
+hadn't seen, that step raised how well the right ones come first (mean average precision) from 0.20 to 0.33 for
+words it was taught, and from 0.21 to 0.28 for words it wasn't.
+
+After changing something in `tools/`: make the model with `--write look-2` (the next number), and a merge to main
+publishes it. `tests/look.py` tries it all for real.
+
 ## License
 
-GPL-3.0-or-later. three.js (`web/three`) is MIT, its Draco decoder Apache-2.0.
+GPL-3.0-or-later. three.js (`web/three`) is MIT, its Draco decoder Apache-2.0. The model for
+search by look is made from SigLIP 2 (Apache-2.0) and downloaded separately.

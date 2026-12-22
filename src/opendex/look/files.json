@@ -1,0 +1,37 @@
+{
+ "release": "look-1",
+ "files": {
+  "labels.json": [
+   11006,
+   "d596f24c7a3b8069cb5fbcd12070100da44b6a10e698cb7732f7703651466074"
+  ],
+  "labels.npy": [
+   305792,
+   "e32ba3b61cfa786289466dce0717ea6d2df0c567d5f3d2f1b2e1984d3b88b2e0"
+  ],
+  "online.npz": [
+   4717934,
+   "5335f59f0d9731ab910ce4e75600114ecffdaafe34bcdfecbc5a4f7c6ea59c6d"
+  ],
+  "pieces.npy": [
+   92117120,
+   "a8ae79a7ceb44ae94e7d0a969013fa332508ebca5f3b9786626432fcb41a3e98"
+  ],
+  "pieces.txt": [
+   1054800,
+   "7fa6d059ddb294f4e898a8af246fa1c53b1ec77631c34487ce17b5ef44a09033"
+  ],
+  "read.onnx": [
+   93768885,
+   "4e84df02d762aaf18ca844e40b2013d73dded434fcea352fabc9f90282ef61e1"
+  ],
+  "scale.npy": [
+   479904,
+   "6bfd582247720d53683cee4244dda245203f249608e875d8d67285916d54e2fa"
+  ],
+  "see.onnx": [
+   112123847,
+   "9ca710b60ff0f4beb5f5ad40ec3ef1559e6a32904d725c557ecd093075bb2e69"
+  ]
+ }
+}

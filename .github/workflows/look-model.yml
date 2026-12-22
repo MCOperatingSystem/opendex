@@ -1,0 +1,51 @@
+# Makes the model for search by look out of Google's SigLIP 2 and what it learned about 3D assets
+# (tools/look), checks that it's exactly what the app expects, and publishes it as its own
+# pre-release. Pre-releases aren't "latest", so the MCOS Store keeps listing the app's packages.
+
+name: Look model
+
+on:
+  push:
+    branches: [main]
+    paths: ["tools/**", "src/opendex/look/**", "tests/look.py", ".github/workflows/look-model.yml"]
+  pull_request:
+    paths: ["tools/**", "src/opendex/look/**", "tests/look.py", ".github/workflows/look-model.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Make it
+        run: |
+          pip install -q -r tools/requirements.txt
+          base=https://storage.googleapis.com/big_vision
+          curl -fsS --retry 5 -o siglip.npz $base/siglip2/siglip2_b32_256.npz
+          curl -fsS --retry 5 -o words.model $base/gemma_tokenizer.model
+          python tools/make-look-model.py siglip.npz words.model out --fit tools/look
+          ls -l out
+      - name: Search with it in the real app
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt6 python3-pyqt6.qtwebengine xvfb
+          xvfb-run -a /usr/bin/python3 tests/look.py out
+      - name: Publish it
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(python -c "import json; print(json.load(open('src/opendex/look/files.json'))['release'])")
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already there"
+          else
+            gh release create "$tag" out/* --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Model for search by look ($tag)" \
+              --notes "OpenDex downloads this by itself. Made from Google's SigLIP 2 base (Apache 2.0) by tools/make-look-model.py."
+          fi

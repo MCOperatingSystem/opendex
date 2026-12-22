@@ -1,0 +1,1229 @@
+[
+{
+"name": "abandoned",
+"from": {
+"hdri": 0.11
+}
+},
+{
+"name": "antique",
+"from": {
+"model": 0.1205
+}
+},
+{
+"name": "appliances",
+"from": {
+"model": 0.1124
+}
+},
+{
+"name": "arch",
+"from": {
+"hdri": 0.119
+}
+},
+{
+"name": "architecture",
+"from": {
+"hdri": 0.1008
+}
+},
+{
+"name": "artificial light",
+"from": {
+"hdri": 0.0899
+}
+},
+{
+"name": "asphalt",
+"from": {
+"material": 0.1367,
+"hdri": 0.0926
+}
+},
+{
+"name": "autumn",
+"from": {
+"material": 0.0865,
+"hdri": 0.081
+}
+},
+{
+"name": "bark",
+"from": {
+"material": 0.1157
+}
+},
+{
+"name": "barrier",
+"from": {
+"hdri": 0.1095
+}
+},
+{
+"name": "beach",
+"from": {
+"material": 0.0958,
+"hdri": 0.0971
+}
+},
+{
+"name": "bed",
+"from": {
+"hdri": 0.0989
+}
+},
+{
+"name": "beige",
+"from": {
+"material": 0.1291
+}
+},
+{
+"name": "black",
+"from": {
+"material": 0.1135
+}
+},
+{
+"name": "blue",
+"from": {
+"material": 0.0844
+}
+},
+{
+"name": "botany",
+"from": {
+"model": 0.1337
+}
+},
+{
+"name": "box",
+"from": {
+"model": 0.1104
+}
+},
+{
+"name": "brass",
+"from": {
+"model": 0.1002
+}
+},
+{
+"name": "brick",
+"from": {
+"material": 0.1003,
+"hdri": 0.0857
+}
+},
+{
+"name": "bridge",
+"from": {
+"hdri": 0.1064
+}
+},
+{
+"name": "brown",
+"from": {
+"material": 0.1209
+}
+},
+{
+"name": "building",
+"from": {
+"material": 0.0965,
+"model": 0.083
+}
+},
+{
+"name": "bush",
+"from": {
+"model": 0.1183
+}
+},
+{
+"name": "cabin",
+"from": {
+"material": 0.0991
+}
+},
+{
+"name": "carpet",
+"from": {
+"material": 0.1256
+}
+},
+{
+"name": "chair",
+"from": {
+"model": 0.1221,
+"hdri": 0.1074
+}
+},
+{
+"name": "chipped",
+"from": {
+"material": 0.1223
+}
+},
+{
+"name": "christmas",
+"from": {
+"material": 0.0817
+}
+},
+{
+"name": "church",
+"from": {
+"hdri": 0.0992
+}
+},
+{
+"name": "city",
+"from": {
+"hdri": 0.097
+}
+},
+{
+"name": "cleaning",
+"from": {
+"model": 0.0944
+}
+},
+{
+"name": "clear",
+"from": {
+"hdri": 0.0983
+}
+},
+{
+"name": "cliff",
+"from": {
+"material": 0.1173
+}
+},
+{
+"name": "cloudy",
+"from": {
+"hdri": 0.1151
+}
+},
+{
+"name": "coastal",
+"from": {
+"model": 0.0977
+}
+},
+{
+"name": "cobblestone",
+"from": {
+"material": 0.1328,
+"hdri": 0.1071
+}
+},
+{
+"name": "concrete",
+"from": {
+"material": 0.1341,
+"hdri": 0.0958
+}
+},
+{
+"name": "containers",
+"from": {
+"model": 0.0847
+}
+},
+{
+"name": "cooking",
+"from": {
+"model": 0.0935
+}
+},
+{
+"name": "copper",
+"from": {
+"material": 0.1452
+}
+},
+{
+"name": "corrugated",
+"from": {
+"material": 0.1286
+}
+},
+{
+"name": "couch",
+"from": {
+"hdri": 0.105
+}
+},
+{
+"name": "cracked",
+"from": {
+"material": 0.1154
+}
+},
+{
+"name": "crumbling",
+"from": {
+"material": 0.1317
+}
+},
+{
+"name": "dam",
+"from": {
+"hdri": 0.1038
+}
+},
+{
+"name": "damaged",
+"from": {
+"material": 0.1277
+}
+},
+{
+"name": "danger",
+"from": {
+"material": 0.0818
+}
+},
+{
+"name": "decorative",
+"from": {
+"model": 0.0941
+}
+},
+{
+"name": "deteriorated",
+"from": {
+"material": 0.1407
+}
+},
+{
+"name": "dirt",
+"from": {
+"material": 0.1363
+}
+},
+{
+"name": "dirty",
+"from": {
+"material": 0.1159
+}
+},
+{
+"name": "dishes",
+"from": {
+"model": 0.1011
+}
+},
+{
+"name": "dry",
+"from": {
+"material": 0.1193
+}
+},
+{
+"name": "electronics",
+"from": {
+"model": 0.0929
+}
+},
+{
+"name": "fabric",
+"from": {
+"material": 0.1046
+}
+},
+{
+"name": "facade",
+"from": {
+"material": 0.1081
+}
+},
+{
+"name": "farmhouse",
+"from": {
+"model": 0.0846
+}
+},
+{
+"name": "field",
+"from": {
+"model": 0.0929,
+"hdri": 0.0992
+}
+},
+{
+"name": "floor",
+"from": {
+"material": 0.0977
+}
+},
+{
+"name": "floral",
+"from": {
+"model": 0.1068
+}
+},
+{
+"name": "fog",
+"from": {
+"hdri": 0.1106
+}
+},
+{
+"name": "foliage",
+"from": {
+"model": 0.0973
+}
+},
+{
+"name": "food",
+"from": {
+"model": 0.0788
+}
+},
+{
+"name": "footprints",
+"from": {
+"material": 0.1097
+}
+},
+{
+"name": "forest",
+"from": {
+"model": 0.1004,
+"hdri": 0.0833
+}
+},
+{
+"name": "formation",
+"from": {
+"model": 0.0957
+}
+},
+{
+"name": "furniture",
+"from": {
+"model": 0.0865
+}
+},
+{
+"name": "garage",
+"from": {
+"model": 0.0988
+}
+},
+{
+"name": "gardening",
+"from": {
+"model": 0.1129
+}
+},
+{
+"name": "geology",
+"from": {
+"model": 0.1357
+}
+},
+{
+"name": "gold",
+"from": {
+"material": 0.1075
+}
+},
+{
+"name": "grain",
+"from": {
+"material": 0.1079
+}
+},
+{
+"name": "grass",
+"from": {
+"material": 0.0983,
+"hdri": 0.0896
+}
+},
+{
+"name": "gravel",
+"from": {
+"material": 0.1261
+}
+},
+{
+"name": "green",
+"from": {
+"material": 0.0965,
+"model": 0.0786
+}
+},
+{
+"name": "greenhouse",
+"from": {
+"model": 0.1034
+}
+},
+{
+"name": "grey",
+"from": {
+"material": 0.1165
+}
+},
+{
+"name": "ground",
+"from": {
+"material": 0.1269,
+"model": 0.1164
+}
+},
+{
+"name": "gym",
+"from": {
+"material": 0.0852
+}
+},
+{
+"name": "herringbone",
+"from": {
+"material": 0.1347
+}
+},
+{
+"name": "hexagon",
+"from": {
+"material": 0.1397
+}
+},
+{
+"name": "high contrast",
+"from": {
+"hdri": 0.0967
+}
+},
+{
+"name": "hill",
+"from": {
+"hdri": 0.1188
+}
+},
+{
+"name": "hilltop",
+"from": {
+"hdri": 0.1133
+}
+},
+{
+"name": "indoor",
+"from": {
+"hdri": 0.0565
+}
+},
+{
+"name": "industrial",
+"from": {
+"model": 0.0751,
+"hdri": 0.0813
+}
+},
+{
+"name": "jungle",
+"from": {
+"model": 0.1073
+}
+},
+{
+"name": "lake",
+"from": {
+"hdri": 0.104
+}
+},
+{
+"name": "lamp",
+"from": {
+"hdri": 0.0896
+}
+},
+{
+"name": "landscape",
+"from": {
+"model": 0.0904
+}
+},
+{
+"name": "leaf",
+"from": {
+"material": 0.1029,
+"model": 0.0958,
+"hdri": 0.0861
+}
+},
+{
+"name": "leather",
+"from": {
+"material": 0.1317,
+"model": 0.102
+}
+},
+{
+"name": "lighting",
+"from": {
+"model": 0.087
+}
+},
+{
+"name": "low contrast",
+"from": {
+"hdri": 0.0986
+}
+},
+{
+"name": "machine",
+"from": {
+"hdri": 0.0839
+}
+},
+{
+"name": "marble",
+"from": {
+"material": 0.1252
+}
+},
+{
+"name": "maritime",
+"from": {
+"model": 0.0921
+}
+},
+{
+"name": "metal",
+"from": {
+"material": 0.1007,
+"model": 0.0995
+}
+},
+{
+"name": "midday",
+"from": {
+"hdri": 0.1126
+}
+},
+{
+"name": "modern",
+"from": {
+"model": 0.0817
+}
+},
+{
+"name": "modular",
+"from": {
+"model": 0.1067
+}
+},
+{
+"name": "morning",
+"from": {
+"hdri": 0.1049
+}
+},
+{
+"name": "morning-afternoon",
+"from": {
+"hdri": 0.106
+}
+},
+{
+"name": "moss",
+"from": {
+"material": 0.1105
+}
+},
+{
+"name": "mountain",
+"from": {
+"hdri": 0.102
+}
+},
+{
+"name": "natural light",
+"from": {
+"hdri": 0.0188
+}
+},
+{
+"name": "nature",
+"from": {
+"model": 0.0376,
+"hdri": 0.0614
+}
+},
+{
+"name": "night",
+"from": {
+"hdri": 0.1014
+}
+},
+{
+"name": "office",
+"from": {
+"material": 0.0743
+}
+},
+{
+"name": "old",
+"from": {
+"model": 0.0877
+}
+},
+{
+"name": "orange",
+"from": {
+"material": 0.1192
+}
+},
+{
+"name": "ornament",
+"from": {
+"material": 0.1243
+}
+},
+{
+"name": "ornate",
+"from": {
+"model": 0.122
+}
+},
+{
+"name": "outdoor",
+"from": {
+"hdri": -0.0004
+}
+},
+{
+"name": "overcast",
+"from": {
+"hdri": 0.1062
+}
+},
+{
+"name": "painted",
+"from": {
+"material": 0.1081
+}
+},
+{
+"name": "partly cloudy",
+"from": {
+"hdri": 0.1272
+}
+},
+{
+"name": "path",
+"from": {
+"hdri": 0.1005
+}
+},
+{
+"name": "pattern",
+"from": {
+"material": 0.1205
+}
+},
+{
+"name": "pavement",
+"from": {
+"material": 0.1309
+}
+},
+{
+"name": "paving",
+"from": {
+"material": 0.1154
+}
+},
+{
+"name": "pebbles",
+"from": {
+"material": 0.1271
+}
+},
+{
+"name": "pine",
+"from": {
+"material": 0.1237
+}
+},
+{
+"name": "plank",
+"from": {
+"material": 0.1149
+}
+},
+{
+"name": "plant",
+"from": {
+"model": 0.0729
+}
+},
+{
+"name": "plaster",
+"from": {
+"material": 0.1262
+}
+},
+{
+"name": "plastic",
+"from": {
+"model": 0.1075
+}
+},
+{
+"name": "pot",
+"from": {
+"model": 0.1196
+}
+},
+{
+"name": "rectangle",
+"from": {
+"hdri": 0.0778
+}
+},
+{
+"name": "red",
+"from": {
+"material": 0.0888
+}
+},
+{
+"name": "road",
+"from": {
+"material": 0.1017,
+"hdri": 0.0888
+}
+},
+{
+"name": "rock",
+"from": {
+"material": 0.1012,
+"model": 0.0566,
+"hdri": 0.0774
+}
+},
+{
+"name": "rock face",
+"from": {
+"material": 0.1344
+}
+},
+{
+"name": "roof",
+"from": {
+"material": 0.1309
+}
+},
+{
+"name": "roofing",
+"from": {
+"material": 0.1036
+}
+},
+{
+"name": "rough",
+"from": {
+"material": 0.1103
+}
+},
+{
+"name": "rubble",
+"from": {
+"hdri": 0.1002
+}
+},
+{
+"name": "ruin",
+"from": {
+"hdri": 0.1215
+}
+},
+{
+"name": "rust",
+"from": {
+"material": 0.1239
+}
+},
+{
+"name": "sand",
+"from": {
+"material": 0.128
+}
+},
+{
+"name": "scattered",
+"from": {
+"material": 0.1133
+}
+},
+{
+"name": "scratched",
+"from": {
+"material": 0.1398
+}
+},
+{
+"name": "seaside",
+"from": {
+"model": 0.0871
+}
+},
+{
+"name": "seat",
+"from": {
+"hdri": 0.091
+}
+},
+{
+"name": "seating",
+"from": {
+"model": 0.0862
+}
+},
+{
+"name": "shelf",
+"from": {
+"model": 0.1225
+}
+},
+{
+"name": "shore",
+"from": {
+"model": 0.0983
+}
+},
+{
+"name": "shrub",
+"from": {
+"model": 0.1228
+}
+},
+{
+"name": "sidewalk",
+"from": {
+"material": 0.1276
+}
+},
+{
+"name": "sign",
+"from": {
+"material": 0.078
+}
+},
+{
+"name": "sky",
+"from": {
+"hdri": 0.0528
+}
+},
+{
+"name": "skyscraper",
+"from": {
+"material": 0.0907
+}
+},
+{
+"name": "snow",
+"from": {
+"material": 0.1154,
+"hdri": 0.1097
+}
+},
+{
+"name": "softbox",
+"from": {
+"hdri": 0.1305
+}
+},
+{
+"name": "stars",
+"from": {
+"hdri": 0.123
+}
+},
+{
+"name": "stone",
+"from": {
+"material": 0.1191
+}
+},
+{
+"name": "storage",
+"from": {
+"model": 0.1307
+}
+},
+{
+"name": "storm",
+"from": {
+"hdri": 0.1102
+}
+},
+{
+"name": "street",
+"from": {
+"material": 0.1015,
+"hdri": 0.106
+}
+},
+{
+"name": "striped",
+"from": {
+"material": 0.1281
+}
+},
+{
+"name": "studio",
+"from": {
+"hdri": 0.0985
+}
+},
+{
+"name": "summer",
+"from": {
+"hdri": 0.1018
+}
+},
+{
+"name": "sunny",
+"from": {
+"hdri": 0.0732
+}
+},
+{
+"name": "sunrise-sunset",
+"from": {
+"hdri": 0.097
+}
+},
+{
+"name": "sunset",
+"from": {
+"hdri": 0.099
+}
+},
+{
+"name": "table",
+"from": {
+"model": 0.0959,
+"hdri": 0.0873
+}
+},
+{
+"name": "terrain",
+"from": {
+"material": 0.1129
+}
+},
+{
+"name": "terrazzo",
+"from": {
+"material": 0.1341
+}
+},
+{
+"name": "tile",
+"from": {
+"material": 0.1188
+}
+},
+{
+"name": "tools",
+"from": {
+"model": 0.0946
+}
+},
+{
+"name": "track",
+"from": {
+"hdri": 0.0884
+}
+},
+{
+"name": "traditional",
+"from": {
+"model": 0.105
+}
+},
+{
+"name": "tree",
+"from": {
+"material": 0.0903,
+"model": 0.1007,
+"hdri": 0.0715
+}
+},
+{
+"name": "trunk",
+"from": {
+"material": 0.1203,
+"model": 0.112
+}
+},
+{
+"name": "tunnel",
+"from": {
+"hdri": 0.1141
+}
+},
+{
+"name": "umbrella",
+"from": {
+"hdri": 0.0935
+}
+},
+{
+"name": "uneven",
+"from": {
+"material": 0.1119
+}
+},
+{
+"name": "urban",
+"from": {
+"model": 0.0856,
+"hdri": 0.0597
+}
+},
+{
+"name": "veneer",
+"from": {
+"material": 0.1251
+}
+},
+{
+"name": "village",
+"from": {
+"material": 0.0746
+}
+},
+{
+"name": "vintage",
+"from": {
+"model": 0.0906
+}
+},
+{
+"name": "wall",
+"from": {
+"material": 0.1027
+}
+},
+{
+"name": "warehouse",
+"from": {
+"model": 0.1184,
+"hdri": 0.0976
+}
+},
+{
+"name": "warning",
+"from": {
+"material": 0.0773
+}
+},
+{
+"name": "weapon",
+"from": {
+"model": 0.1239
+}
+},
+{
+"name": "weathered",
+"from": {
+"material": 0.1242
+}
+},
+{
+"name": "weave",
+"from": {
+"material": 0.1308
+}
+},
+{
+"name": "white",
+"from": {
+"material": 0.1012,
+"hdri": 0.0868
+}
+},
+{
+"name": "wicker",
+"from": {
+"material": 0.131
+}
+},
+{
+"name": "window",
+"from": {
+"hdri": 0.1019
+}
+},
+{
+"name": "winter",
+"from": {
+"hdri": 0.1039
+}
+},
+{
+"name": "wood",
+"from": {
+"material": 0.0775,
+"model": 0.0679
+}
+},
+{
+"name": "wood floor",
+"from": {
+"material": 0.1466
+}
+},
+{
+"name": "wood grain",
+"from": {
+"material": 0.145
+}
+},
+{
+"name": "wooden ceiling",
+"from": {
+"hdri": 0.1163
+}
+},
+{
+"name": "woodland",
+"from": {
+"model": 0.1176
+}
+},
+{
+"name": "workshop",
+"from": {
+"model": 0.1051,
+"hdri": 0.0974
+}
+},
+{
+"name": "worn",
+"from": {
+"material": 0.123
+}
+},
+{
+"name": "yellow",
+"from": {
+"material": 0.1
+}
+}
+]
