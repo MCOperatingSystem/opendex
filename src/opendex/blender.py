@@ -11,7 +11,8 @@ import time
 import zipfile
 
 from . import paths
-from .library import textures_for
+from .library import Library, textures_for
+from .scan import read_dir
 
 ADDON = "opendex_drop"
 FLATPAK = "org.blender.Blender"
@@ -152,8 +153,7 @@ def takes(asset):
     return asset.type in ("model", "project") and asset.ext in TAKES
 
 
-def drop_file(asset, texture_size=0):
-    """Writes the .opendex file that Blender's add-on reads, and returns its path."""
+def drop_data(asset, texture_size=0):
     data = {"name": asset.name, "type": asset.type, "ext": asset.ext, "main": asset.main}
     if asset.type == "material":
         data["maps"] = asset.maps(texture_size)
@@ -161,6 +161,58 @@ def drop_file(asset, texture_size=0):
         data["maps"] = {"color": asset.main}
     elif asset.type == "model":
         data["files"], data["sets"] = textures_for(asset)
+    return data
+
+
+def drop_file(asset, texture_size=0):
+    """Writes the .opendex file that Blender's add-on reads, and returns its path."""
+    return _write_note(asset.name, drop_data(asset, texture_size))
+
+
+# ---- a drag of something that isn't downloaded yet ------------------------------------------
+# The note names a second file, which says how far it is and in the end what to add. Blender leaves
+# note.taken when it has the note, and note.stop when it's called off there.
+
+def waiting_note(item):
+    note = _write_note(item.name, {"name": item.name, "type": item.type, "size": item.size, "waiting": True})
+    tell(note, "loading", at=0)
+    return note
+
+
+def tell(note, state, **more):
+    """state: loading (at: 0 to 1), ready (drop: what a normal note says), failed (why) or stopped."""
+    part = note + ".part"
+    try:
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump({"state": state, **more}, f)
+        os.replace(part, note + ".state")
+    except OSError:
+        pass                                    # Blender notices that nothing comes any more
+
+
+def taken(note):
+    return os.path.exists(note + ".taken")
+
+
+def called_off(note):
+    return os.path.exists(note + ".stop")
+
+
+def asset_in(folder, type_):
+    """The asset of this type in a folder that was just downloaded."""
+    lib, stack = Library(), [folder]
+    while stack:
+        path = stack.pop()
+        assets, subdirs = read_dir(path)
+        lib.put(path, folder, assets)
+        stack += [os.path.join(path, s) for s in subdirs]
+    fits = [a for a in lib.all() if a.type == type_ and takes(a)]
+    if not fits:
+        raise ValueError("there's nothing in it that Blender takes")
+    return max(fits, key=lambda a: len(a.files))
+
+
+def _write_note(title, data):
     os.makedirs(paths.DROPS, exist_ok=True)
     for old in glob.glob(os.path.join(glob.escape(paths.DROPS), "*")):
         try:
@@ -169,7 +221,7 @@ def drop_file(asset, texture_size=0):
         except OSError:
             pass
     folder = tempfile.mkdtemp(dir=paths.DROPS)
-    name = re.sub(r"[^\w\- ]+", "_", asset.name).strip()[:80] or "asset"
+    name = re.sub(r"[^\w\- ]+", "_", title).strip()[:80] or "asset"
     path = os.path.join(folder, name + ".opendex")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
