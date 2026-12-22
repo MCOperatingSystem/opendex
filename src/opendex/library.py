@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Everything that was found, kept in memory so searching is instant."""
+import json
+import os
+
+from .naming import LABELS, pick_maps, split_name, stem_ext
+
+TYPES = [("material", "Texture"), ("model", "Model"), ("hdri", "HDRI"), ("project", "Project"),
+         ("image", "Image")]
+TYPE_LABEL = {"material": "PBR material", "model": "Model", "hdri": "HDRI", "project": "Project",
+              "image": "Image"}
+
+
+class Asset:
+    __slots__ = ("name", "type", "ext", "dir", "root", "files", "preview", "mtime", "size", "low",
+                 "where")
+
+    def __init__(self, d, dir_, root, where):
+        self.name, self.type, self.ext = d["name"], d["type"], d["ext"]
+        self.dir, self.root, self.files, self.preview = dir_, root, d["files"], d["preview"]
+        self.mtime, self.size = d.get("mtime", 0), d.get("size", 0)
+        self.low, self.where = self.name.lower().replace("_", " "), where
+
+    @property
+    def main(self):
+        return os.path.join(self.dir, self.files[0][0])
+
+    @property
+    def id(self):
+        return self.type + ":" + self.main
+
+    def paths(self):
+        return [os.path.join(self.dir, f[0]) for f in self.files]
+
+    def maps(self, limit=0):
+        return {k: os.path.join(self.dir, f) for k, f in pick_maps(self.files, limit).items()}
+
+    def subtitle(self):
+        label = TYPE_LABEL[self.type]
+        if self.type == "material":
+            return f"{label} · {len(self.files)} files"
+        return f"{label} · {self.ext.upper()}"
+
+    def file_label(self, f):
+        name, kind, res = f
+        label = LABELS.get(kind, "File")
+        if not kind:
+            label = {"model": "Extra file", "hdri": "HDRI", "project": "Project",
+                     "image": "Image"}.get(self.type, "File")
+        return f"{label} ({res // 1024}K)" if res >= 1024 else label
+
+
+class Library:
+    def __init__(self):
+        self.dirs = {}              # (root, folder) -> [Asset]
+        self._all = None
+
+    def load(self, db, roots):
+        wanted = set(roots)
+        for path, root, assets in db.execute("SELECT path, root, assets FROM dirs"):
+            if root in wanted:
+                self.put(path, root, json.loads(assets))
+
+    def put(self, path, root, assets):
+        self._all = None
+        if not assets:
+            if assets is None:
+                self.dirs.pop((root, path), None)
+            else:
+                self.dirs[root, path] = []
+            return
+        rel = os.path.relpath(path, os.path.dirname(root) or "/")
+        where = rel.lower().replace("_", " ")
+        self.dirs[root, path] = [Asset(a, path, root, where) for a in assets]
+
+    def drop_root(self, root):
+        self._all = None
+        for key in [k for k in self.dirs if k[0] == root]:
+            del self.dirs[key]
+
+    def all(self):
+        if self._all is None:
+            seen, out = set(), []
+            for (root, path), assets in self.dirs.items():
+                if path not in seen:        # a folder inside another added folder
+                    seen.add(path)
+                    out += assets
+            self._all = out
+        return self._all
+
+    def under(self, folder):
+        if not folder:
+            return self.all()
+        prefix = folder.rstrip("/") + "/"
+        seen, out = set(), []
+        for (root, path), assets in self.dirs.items():
+            if (path == folder or path.startswith(prefix)) and path not in seen:
+                seen.add(path)
+                out += assets
+        return out
+
+    def counts(self):
+        """{folder: assets in it and below}, for every folder with something in it."""
+        total, seen = {}, set()
+        for (root, path), assets in self.dirs.items():
+            if not assets or path in seen:
+                continue
+            seen.add(path)
+            p = path
+            while True:
+                total[p] = total.get(p, 0) + len(assets)
+                parent = os.path.dirname(p)
+                if parent == p:
+                    break
+                p = parent
+        return total
+
+
+def search(assets, text, type_=None, ext=None, sort="name", reverse=False):
+    if type_:
+        assets = [a for a in assets if a.type == type_]
+    if ext:
+        assets = [a for a in assets if a.ext == ext]
+    words = text.lower().replace("_", " ").split()
+    if words:
+        named, placed = [], []
+        for a in assets:
+            low = a.low
+            for w in words:
+                if w not in low:
+                    break
+            else:
+                named.append(a)
+                continue
+            both = low + "/" + a.where
+            if all(w in both for w in words):
+                placed.append(a)
+    else:
+        named, placed = list(assets), []
+    key = {"name": lambda a: a.low, "newest": lambda a: -a.mtime, "size": lambda a: -a.size}[sort]
+    for part in (named, placed):        # names that match come before folders that match
+        part.sort(key=key, reverse=reverse)
+    return named + placed
+
+
+# ---- a model's textures -----------------------------------------------------------------
+
+_TEX_DIRS = ("textures", "texture", "tex", "maps", "materials", "images")
+
+
+def textures_for(asset, limit=4000):
+    """Pictures and material sets that could belong to a model: beside it, below it, and in a
+    textures folder next to its folder. Model files rarely say correctly where they are.
+    Returns ({lower case file name: path}, [{"name", "maps": {kind: path}}])."""
+    from .naming import IMAGES, group_folder
+    start = [asset.dir]
+    parent = os.path.dirname(asset.dir)
+    try:
+        start += [os.path.join(parent, d) for d in os.listdir(parent)
+                  if d.lower() in _TEX_DIRS and os.path.join(parent, d) != asset.dir]
+    except OSError:
+        pass
+    files, sets, count = {}, [], 0
+    for top in start:
+        for path, dirs, names in os.walk(top):
+            depth = os.path.relpath(path, top).count("/") + (path != top)
+            dirs[:] = [] if depth >= 3 else sorted(d for d in dirs if not d.startswith("."))
+            names = [n for n in names if stem_ext(n)[1] in IMAGES]
+            count += len(names)
+            if count > limit:
+                return files, sets
+            for n in names:
+                files.setdefault(n.lower(), os.path.join(path, n))
+            for g in group_folder(os.path.basename(path), names):
+                if g["type"] == "material":
+                    sets.append({"name": g["name"], "maps": {
+                        k: os.path.join(path, f) for k, f in pick_maps(g["files"]).items()}})
+    return files, relevant(asset, sets)
+
+
+def _plain(s):
+    return "".join(c for c in s.lower() if c.isalnum())
+
+
+def relevant(asset, sets):
+    """In a folder shared by many models, only the sets named after this one."""
+    mine = _plain(split_name(stem_ext(asset.files[0][0])[0]).base)
+    named = [s for s in sets if mine and (mine in _plain(s["name"]) or
+                                          (len(_plain(s["name"])) > 3 and _plain(s["name"]) in mine))]
+    return named or sets
+
+
+def match_set(material, sets, alone=False):
+    """The set that belongs to a model's material name, or None."""
+    m = _plain(material)
+    best, score = None, 0
+    for s in sets:
+        n = _plain(s["name"])
+        if not n or not m:
+            continue
+        points = 3 if n == m else 2 if len(m) > 2 and n.endswith(m) else \
+            1 if len(m) > 3 and len(n) > 3 and (m in n or n in m) else 0
+        if points > score:
+            best, score = s, points
+    if best is None and alone and len(sets) == 1:
+        return sets[0]
+    return best

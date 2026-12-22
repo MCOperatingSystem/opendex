@@ -1,0 +1,17 @@
+# Arch package of OpenDex. Built by .github/workflows/build.yml from the
+# repository's files (OPENDEX_SRC).
+pkgname=opendex
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Find, preview and search all your 3D assets"
+arch=(any)
+url="https://github.com/MCOperatingSystem/opendex"
+license=(GPL-3.0-or-later)
+depends=(python python-pyqt6 python-pyqt6-webengine qt6-imageformats)
+optdepends=('blender: drag assets straight into it')
+
+package() {
+    local src=${OPENDEX_SRC:-$startdir/../..}
+    "$src/packaging/install.sh" "$pkgdir" "$pkgver"
+    install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
