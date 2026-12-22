@@ -60,7 +60,7 @@ jobs:
         run: |
           bash -n packaging/install.sh packaging/debian/build-deb.sh packaging/mcos-build.sh
           python3 -c "import json; json.load(open('mcos-build.json'))"
-          python3 -m py_compile src/opendex-app src/opendex/*.py blender/*/*.py tests/*.py
+          python3 -m py_compile src/opendex-app src/opendex/*.py src/opendex/look/*.py tools/*.py blender/*/*.py tests/*.py
           /usr/bin/python3 -m unittest discover -s tests -v
 
   rpm:

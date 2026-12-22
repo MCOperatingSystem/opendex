@@ -174,6 +174,7 @@ class Previews(QObject):
         self.wanted = collections.OrderedDict()  # on screen, not started
         self.draw = collections.OrderedDict()   # needs the 3D view
         self.drawing = None
+        self.extra = None                       # one that's not on screen, for search by look
         self.count = 0
         self.began = 0
         self.page = None
@@ -192,12 +193,19 @@ class Previews(QObject):
         """The assets on screen now."""
         self.wanted = collections.OrderedDict((a.id, a) for a in assets if a.id not in self.busy)
         now = {a.id for a in assets}
-        for key in [k for k in self.draw if k not in now]:      # scrolled away: not needed
+        for key in [k for k in self.draw if k not in now and k != self.extra]:      # scrolled away: not needed
             del self.draw[key]
         self.pump()
 
+    def also(self, asset):
+        """Makes this preview too, after what's on screen."""
+        self.extra = asset.id
+        if asset.id not in self.busy and asset.id not in self.draw and asset is not self.drawing:
+            self.read(asset)
+
     def waiting(self):
-        return len(self.draw) + (self.drawing is not None)
+        return sum(k != self.extra for k in self.draw) + (
+            self.drawing is not None and self.drawing.id != self.extra)
 
     def pump(self):
         while self.wanted and len(self.busy) < 4 and not self.paused:
