@@ -210,9 +210,9 @@ def _file(f, path=None):
     return f["url"], path or f["url"].split("?")[0].rsplit("/", 1)[-1], f.get("size") or 0, f.get("md5") or ""
 
 
-def best_choice(options):
-    """Index of a sensible size: 2K, or the nearest below."""
-    good = [i for i, c in enumerate(options) if _k(c[0]) <= 2]
+def best_choice(options, limit=2):
+    """Index of a sensible size: limit (in K), or the nearest below."""
+    good = [i for i, c in enumerate(options) if _k(c[0]) <= limit]
     return good[-1] if good else 0
 
 

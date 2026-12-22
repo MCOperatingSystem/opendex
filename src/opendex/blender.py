@@ -110,7 +110,7 @@ def first_drop(note, asset):
     """What to drag into an open Blender without the add-on: Blender asks to install it, and it then
     goes on with this asset."""
     return pack(os.path.join(os.path.dirname(note), "OpenDex for Blender.zip"),
-                {"note": note, "time": time.time(), "ask": asset.type in ("material", "image")})
+                {"note": note, "time": time.time(), "ask": asset.type != "hdri"})
 
 
 def install():

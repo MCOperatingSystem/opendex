@@ -277,7 +277,8 @@ def _fix_textures(objects, images, data):
             o.data.materials.append(mat)
 
 
-def add_model(context, data, where):
+def load_model(context, data):
+    """Brings the model in as its file has it, and returns its objects."""
     path, ext = data["main"], data["ext"]
     before, had = set(bpy.data.objects), set(bpy.data.images)
     if ext == "blend":
@@ -302,12 +303,44 @@ def add_model(context, data, where):
     if not new:
         raise ValueError("there was nothing in the file")
     _fix_textures(new, [i for i in bpy.data.images if i not in had], data)
-    if where is not None:
-        for o in new:
-            if o.parent is None or o.parent not in new:
-                o.matrix_world.translation += where
     context.view_layer.objects.active = next((o for o in new if o.type == "MESH"), new[0])
     return new
+
+
+def bounds(context, objects):
+    """(lowest corner, highest corner) of everything that can be seen, or None."""
+    context.view_layer.update()
+    points = [o.matrix_world @ Vector(c) for o in objects
+              if o.type in {"MESH", "CURVE", "CURVES", "SURFACE", "META", "FONT", "POINTCLOUD", "VOLUME"}
+              for c in o.bound_box]
+    if not points:
+        return None
+    return tuple(Vector(pick(p[i] for p in points) for i in range(3)) for pick in (min, max))
+
+
+def foot(box):
+    """The middle of a box's floor: that's what stands where the mouse is."""
+    return Vector(((box[0].x + box[1].x) / 2, (box[0].y + box[1].y) / 2, box[0].z)) if box else Vector()
+
+
+def move(objects, by):
+    for o in objects:
+        if o.parent is None or o.parent not in objects:
+            o.matrix_world.translation += by
+
+
+KINDS = ("objects", "collections", "meshes", "curves", "armatures", "materials", "images", "actions",
+         "cameras", "lights", "node_groups", "shape_keys", "texts")
+
+
+def everything():
+    return {k: set(getattr(bpy.data, k)) for k in KINDS}
+
+
+def undo_load(before):
+    """Takes out all that came in since everything() was asked."""
+    new = [x for k in KINDS if k != "shape_keys" for x in getattr(bpy.data, k) if x not in before[k]]
+    bpy.data.batch_remove(new)
 
 
 def add_hdri(context, data):
@@ -356,11 +389,37 @@ def under_mouse(context, xy):
     return None, 0, Vector((0, 0, 0))
 
 
-def _box(obj):
-    """The lines of a box around an object."""
-    c = [obj.matrix_world @ Vector(v) for v in obj.bound_box]
-    return [c[i] for pair in ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
-                              (0, 4), (1, 5), (2, 6), (3, 7)) for i in pair]
+EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
+# What still goes to the 3D view while an operator waits for a click: turning, moving and zooming it
+VIEW = {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "WHEELINMOUSE", "WHEELOUTMOUSE", "TRACKPADPAN",
+        "TRACKPADZOOM", "MOUSEROTATE", "MOUSESMARTZOOM", "HOME"}
+
+
+def corner_lines(low, high):
+    """The corners of a box, each as three short lines."""
+    out = []
+    for i in range(8):
+        at = Vector((high if i >> k & 1 else low)[k] for k in range(3))
+        for k in range(3):
+            end = at.copy()
+            end[k] += (high[k] - low[k]) * (-0.2 if i >> k & 1 else 0.2)
+            out += [at, end]
+    return out
+
+
+def grid_lines(at, wide, deep, n=8):
+    """A small grid on the floor that fades towards its edge: (points, colours)."""
+    points, colors = [], []
+    for i in range(1, n):
+        for k in range(n):
+            for turn in (False, True):
+                for j in (k, k + 1):
+                    x, y = 2 * i / n - 1, 2 * j / n - 1
+                    if turn:
+                        x, y = y, x
+                    points.append(at + Vector((x * wide, y * deep, 0)))
+                    colors.append((1, 1, 1, max(0.0, 0.8 * (1 - (x * x + y * y) ** 0.5))))
+    return points, colors
 
 
 class OPENDEX_OT_drop(bpy.types.Operator):
@@ -370,44 +429,98 @@ class OPENDEX_OT_drop(bpy.types.Operator):
 
     filepath: bpy.props.StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
 
+    def read(self):
+        with open(self.filepath, encoding="utf-8") as f:
+            return json.load(f)
+
     def invoke(self, context, event):
         self.target = (None, 0, None)
-        here = context.region_data and context.area.type == "VIEW_3D"
-        if here:
+        if context.region_data and context.area.type == "VIEW_3D":
             self.target = under_mouse(context, (event.mouse_region_x, event.mouse_region_y))
             try:
-                with open(self.filepath, encoding="utf-8") as f:
-                    kind = json.load(f)["type"]
-            except (OSError, ValueError, KeyError):
-                kind = ""                       # execute says what's wrong
-            if kind == "material" and not can_have(self.target[0]):
-                return self.ask(context)
+                data = self.read()
+                if data["type"] == "material" and not can_have(self.target[0]):
+                    return self.ask(context, "Click the object that gets this texture.  Esc cancels.",
+                                    "EYEDROPPER")
+                if data["type"] in ("model", "project"):
+                    return self.place(context, data)
+            except (OSError, ValueError, KeyError, RuntimeError) as e:
+                self.report({"ERROR"}, f"That can't be added: {e}")
+                return {"CANCELLED"}
         return self.execute(context)
 
+    # A model: it's loaded, but until the click only a box shows where it will stand
+    def place(self, context, data):
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        self.before = everything()
+        context.window.cursor_set("WAIT")
+        try:
+            self.new = load_model(context, data)
+        except Exception:
+            undo_load(self.before)
+            raise
+        finally:
+            context.window.cursor_set("DEFAULT")
+        self.box = bounds(context, self.new)
+        if self.box is None:
+            move(self.new, self.target[2])
+            return {"FINISHED"}
+        self.title = data["name"]
+        self.active = context.view_layer.objects.active
+        self.shown = [o for o in self.new if o.name in context.view_layer.objects and not o.hide_get()]
+        self.selected = [o for o in self.shown if o.select_get()]
+        for o in self.shown:
+            o.hide_set(True)
+        return self.ask(context, "Click where it should stand.  Esc cancels.", "")
+
     # A texture that wasn't dropped on an object: the next click says which one
-    def ask(self, context):
+    def ask(self, context, text, cursor):
         self.over = None
         self.area, self.region = context.area, context.region
         self.lines = bpy.types.SpaceView3D.draw_handler_add(self.outline, (), "WINDOW", "POST_VIEW")
-        context.window.cursor_modal_set("EYEDROPPER")
-        self.area.header_text_set("Click the object that gets this texture.  Esc cancels.")
+        self.cursor = cursor
+        if cursor:
+            context.window.cursor_modal_set(cursor)
+        self.area.header_text_set(text)
+        self.area.tag_redraw()
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
     def outline(self):
         try:
-            if self.over is None or bpy.context.region != self.region:
+            if bpy.context.region != self.region:
                 return
-            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-            shader.bind()
-            shader.uniform_float("color", (1.0, 0.45, 0.1, 1.0))
-            batch_for_shader(shader, "LINES", {"pos": _box(self.over)}).draw(shader)
+            if self.placing:
+                at = self.target[2]
+                low, high = (at + c - foot(self.box) for c in self.box)
+                self.draw_lines(corner_lines(low, high), (0.85, 0.9, 0.25, 1.0))
+                points, colors = grid_lines(at, (high.x - low.x) * 0.4, (high.y - low.y) * 0.4)
+                shader = gpu.shader.from_builtin("SMOOTH_COLOR")
+                gpu.state.blend_set("ALPHA")
+                batch_for_shader(shader, "LINES", {"pos": points, "color": colors}).draw(shader)
+                gpu.state.blend_set("NONE")
+            elif self.over is not None:
+                c = [self.over.matrix_world @ Vector(v) for v in self.over.bound_box]
+                self.draw_lines([c[i] for pair in EDGES for i in pair], (1.0, 0.45, 0.1, 1.0))
         except ReferenceError:
             pass
 
+    @staticmethod
+    def draw_lines(points, color):
+        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+        shader.bind()
+        shader.uniform_float("color", color)
+        batch_for_shader(shader, "LINES", {"pos": points}).draw(shader)
+
+    @property
+    def placing(self):
+        return getattr(self, "box", None) is not None
+
     def stop(self, context):
         bpy.types.SpaceView3D.draw_handler_remove(self.lines, "WINDOW")
-        context.window.cursor_modal_restore()
+        if self.cursor:
+            context.window.cursor_modal_restore()
         self.area.header_text_set(None)
         self.area.tag_redraw()
 
@@ -415,35 +528,52 @@ class OPENDEX_OT_drop(bpy.types.Operator):
         self.stop(context)
 
     def modal(self, context, event):
-        if event.type in {"ESC", "RIGHTMOUSE"}:
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             self.stop(context)
+            if self.placing:
+                undo_load(self.before)
             return {"CANCELLED"}
-        x, y = event.mouse_x - self.region.x, event.mouse_y - self.region.y
-        inside = 0 <= x < self.region.width and 0 <= y < self.region.height
-        if event.type == "MOUSEMOVE" or (event.type == "LEFTMOUSE" and event.value == "PRESS"):
-            found = (None, 0, None)
-            if inside:
-                with context.temp_override(area=self.area, region=self.region):
-                    found = under_mouse(bpy.context, (x, y))
-            over = found[0] if can_have(found[0]) else None
-            if over != self.over:
-                self.over = over
-                self.area.tag_redraw()
-            if event.type == "LEFTMOUSE":
-                if over is None:
-                    return {"RUNNING_MODAL"} if inside else {"PASS_THROUGH"}
-                self.stop(context)
+        click = event.type == "LEFTMOUSE" and event.value == "PRESS"
+        if event.type == "MOUSEMOVE" or click:
+            x, y = event.mouse_x - self.region.x, event.mouse_y - self.region.y
+            if not (0 <= x < self.region.width and 0 <= y < self.region.height):
+                return {"RUNNING_MODAL"}
+            with context.temp_override(area=self.area, region=self.region):
+                found = under_mouse(bpy.context, (x, y))
+            self.over = found[0] if can_have(found[0]) else None
+            if self.placing or self.over is not None:
                 self.target = found
+            self.area.tag_redraw()
+            if click and self.placing:
+                self.stop(context)
+                return self.stand(context)
+            if click and self.over is not None:
+                self.stop(context)
                 with context.temp_override(area=self.area, region=self.region):
                     return self.execute(bpy.context)
             return {"RUNNING_MODAL"}
-        return {"PASS_THROUGH"}                 # turning and zooming the view still work
+        # Everything else waits: an undo in the middle of this would take the model away
+        if event.type in VIEW or event.type.startswith(("NUMPAD_", "NDOF_", "TIMER")):
+            self.area.tag_redraw()
+            return {"PASS_THROUGH"}
+        return {"RUNNING_MODAL"}
+
+    def stand(self, context):
+        for o in self.shown:
+            o.hide_set(False)
+        move(self.new, self.target[2] - foot(self.box))
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in self.selected:
+            o.select_set(True)
+        context.view_layer.objects.active = self.active
+        self.report({"INFO"}, f"Added {self.title}")
+        return {"FINISHED"}
 
     def execute(self, context):
         obj, slot, point = getattr(self, "target", (None, 0, None))
         try:
-            with open(self.filepath, encoding="utf-8") as f:
-                data = json.load(f)
+            data = self.read()
             if context.mode != "OBJECT" and data["type"] in ("model", "project"):
                 bpy.ops.object.mode_set(mode="OBJECT")
             if data["type"] == "image" and not can_have(obj):
@@ -460,7 +590,8 @@ class OPENDEX_OT_drop(bpy.types.Operator):
             elif data["type"] == "hdri":
                 add_hdri(context, data)
             else:
-                add_model(context, data, point)
+                new = load_model(context, data)
+                move(new, (point or Vector()) - foot(bounds(context, new)))
         except (OSError, ValueError, KeyError, RuntimeError) as e:
             self.report({"ERROR"}, f"That can't be added: {e}")
             return {"CANCELLED"}
@@ -503,7 +634,7 @@ def add_first():
                 continue
             region = next(r for r in area.regions if r.type == "WINDOW")
             with bpy.context.temp_override(window=window, area=area, region=region):
-                # A texture asks which object it's for, the rest goes where the 3D cursor is
+                # A texture asks which object it's for, a model where it should stand
                 bpy.ops.opendex.drop("INVOKE_DEFAULT" if data["ask"] else "EXEC_DEFAULT", filepath=note)
             return None
     return None

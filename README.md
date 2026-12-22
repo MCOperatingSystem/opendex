@@ -20,10 +20,11 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
   pictures, and nothing of yours is sent anywhere.
 - **Space** opens an asset big: turn it around, see a texture tiled, look at each map.
 - **Drag into Blender** (4.2 or newer): a texture becomes a finished material on the object under
-  the mouse, a model lands where you drop it with its textures, an HDRI lights the scene.
+  the mouse, a box shows where a model will stand until you click, an HDRI lights the scene.
   The first drag asks to install the add-on in Blender, then goes on. Nothing needs a restart.
 - **Drag into anything else** as normal files.
-- **Free online** tab: Poly Haven and ambientCG, all CC0.
+- **Free online** tab: Poly Haven and ambientCG, all CC0. Select many, or search and take all that's shown:
+  it says how much it is before it downloads them, one after another.
 
 ## Easy on the computer
 
@@ -45,6 +46,7 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 |---|---|
 | `src/opendex/naming.py` | which files belong together, from their names |
 | `src/opendex/scan.py` | reads folders into the index, as its own process |
+| `src/opendex/batch.py` | many downloads in one go |
 | `src/opendex/archive.py` | looks into zips and unpacks them |
 | `src/opendex/library.py` | search, and finding a model's textures |
 | `src/opendex/render.py`, `web/` | previews and the 3D viewer (three.js) |
