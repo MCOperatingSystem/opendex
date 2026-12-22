@@ -104,7 +104,7 @@ def fill_material(mat, maps, uvs=True):
         gloss = image("gloss")
         rough = gloss and invert(gloss.outputs["Color"], 100)
     for kind, r, m, flip in (("arm", "Green", "Blue", False), ("metalrough", "Green", "Blue", False),
-                             ("rma", "Red", "Green", False), ("ao_rough", "Green", None, False),
+                             ("rma", "Red", "Green", False), ("ao_rough", "Green", None, False), ("rough_ao", "Red", None, False),
                              ("maskmap", "Alpha", "Red", True), ("metalsmooth", "Alpha", "Red", True)):
         if kind not in maps or (rough and (metal or m is None)):
             continue
@@ -122,6 +122,21 @@ def fill_material(mat, maps, uvs=True):
         links.new(rough, bsdf.inputs["Roughness"])
     if metal:
         links.new(metal, bsdf.inputs["Metallic"])
+    # Woven cloth, brushed metal: as Poly Haven's own materials do it
+    aniso = image("anisotropy")
+    if aniso:
+        links.new(aniso.outputs["Color"], bsdf.inputs["Anisotropic"])
+        turn = image("aniso_rotation")
+        if turn:
+            links.new(turn.outputs["Color"], bsdf.inputs["Anisotropic Rotation"])
+        if uvs:
+            tangent = side("ShaderNodeTangent", -520)
+            tangent.direction_type = "UV_MAP"
+            links.new(tangent.outputs["Tangent"], bsdf.inputs["Tangent"])
+    if rough and "gloss" not in maps:           # beside gloss it's the older kind, a colour
+        spec = image("specular")
+        if spec:
+            links.new(spec.outputs["Color"], bsdf.inputs["Specular IOR Level"])
     normal = image("normal")
     normal = normal and normal.outputs["Color"]
     if not normal and "normal_dx" in maps:      # green points the other way in DirectX maps
@@ -165,7 +180,8 @@ def fill_material(mat, maps, uvs=True):
     if height:
         disp = nodes.new("ShaderNodeDisplacement")
         disp.location = (150, -450)
-        disp.inputs["Scale"].default_value = 0.02
+        # Threads are far lower than bricks. Poly Haven's cloth is all near half a millimetre.
+        disp.inputs["Scale"].default_value = 0.0005 if aniso else 0.02
         links.new(height.outputs["Color"], disp.inputs["Height"])
         links.new(disp.outputs["Displacement"], out.inputs["Displacement"])
     return mat

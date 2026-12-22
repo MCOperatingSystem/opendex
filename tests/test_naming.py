@@ -69,6 +69,19 @@ class Groups(unittest.TestCase):
         self.assertEqual({k[0] for k in g}, {"image"})
         self.assertEqual(len(g), 5)
 
+    def test_cloth_with_anisotropy(self):
+        names = [f"bi_stretch_{m}_2k.jpg" for m in (
+            "anisotropy_rotation", "anisotropy_strength", "arm", "diff", "disp", "nor_gl", "spec_ior")]
+        g = groups(*names)
+        self.assertEqual(list(g), [("material", "bi_stretch")])
+        self.assertEqual(set(pick_maps(g["material", "bi_stretch"]["files"])), {
+            "aniso_rotation", "anisotropy", "arm", "color", "height", "normal", "specular"})
+
+    def test_several_colours(self):
+        g = groups("wall_col_01_1k.jpg", "wall_col_02_1k.jpg", "wall_nor_gl_1k.jpg", "wall_rough_ao_1k.jpg")
+        self.assertEqual(list(g), [("material", "wall")])
+        self.assertEqual(pick_maps(g["material", "wall"]["files"])["color"], "wall_col_01_1k.jpg")
+
     def test_two_materials(self):
         g = groups("a_col.png", "a_nrm.png", "b_col.png", "b_nrm.png")
         self.assertEqual(set(g), {("material", "a"), ("material", "b")})

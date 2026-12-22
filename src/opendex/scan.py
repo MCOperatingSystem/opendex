@@ -17,7 +17,7 @@ from . import archive, paths
 from .naming import IMAGES, TEX_DIRS, group_folder, stem_ext
 
 # raise when group_folder's rules change, so everything is grouped again
-RULES = "2"
+RULES = "3"
 SKIP = {"node_modules", "__pycache__", "$recycle.bin", "system volume information", "lost+found",
         "__macosx"}
 
