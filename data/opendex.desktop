@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpenDex
+GenericName=3D asset browser
+Comment=Find, preview and search all your 3D assets
+Exec=opendex %f
+Icon=folder-image
+Terminal=false
+Categories=Graphics;3DGraphics;Qt;
+Keywords=3d;asset;texture;model;hdri;pbr;blender;material;fbx;

@@ -1,0 +1,14 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; color: #ddd;
+  font: 13px system-ui, sans-serif; user-select: none; }
+body.viewer { background: #17191c; }
+canvas { position: absolute; inset: 0; display: block; outline: none; }
+#flat { position: absolute; inset: 12px 12px 84px; display: flex; align-items: center; justify-content: center; }
+#flat[hidden] { display: none; }
+#flat img { max-width: 100%; max-height: 100%; object-fit: contain; }
+#note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  text-align: center; font-size: 15px; pointer-events: none; }
+#note[hidden], #strip[hidden] { display: none; }
+#strip { position: absolute; left: 0; right: 0; bottom: 12px; display: flex; gap: 8px; justify-content: center; }
+#strip button { width: 56px; height: 56px; padding: 0; border: 2px solid #3a3d42; border-radius: 6px;
+  background: #24272b center / cover; color: #ddd; font: 11px system-ui, sans-serif; cursor: pointer; }
+#strip button.on { border-color: #3daee9; }

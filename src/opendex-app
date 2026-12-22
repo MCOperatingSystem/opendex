@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""OpenDex: finds, previews and searches the 3D assets on this computer."""
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+for lib in (here, "/usr/lib/opendex"):
+    if os.path.isdir(os.path.join(lib, "opendex")):
+        sys.path.insert(0, lib)
+        break
+
+if __name__ == "__main__":
+    try:
+        from opendex.app import main
+    except ImportError as e:
+        print(f"OpenDex can't start: {e}. Reinstall it from the MCOS Store.", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(main())

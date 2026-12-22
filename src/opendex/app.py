@@ -1,0 +1,1420 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""OpenDex's window."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from PyQt6.QtCore import (QAbstractListModel, QEvent, QFileSystemWatcher, QItemSelectionModel, QMimeData,
+                          QModelIndex, QObject, QPoint, QProcess, QProcessEnvironment, QRect, QRunnable,
+                          QSize, Qt, QThreadPool, QTimer, QUrl, pyqtSignal)
+from PyQt6.QtGui import (QColor, QDesktopServices, QDrag, QFont, QIcon, QImage, QKeySequence,
+                         QPainter, QPalette, QPixmap, QShortcut, QStandardItem,
+                         QStandardItemModel)
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame,
+                             QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+                             QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter,
+                             QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QTreeView,
+                             QVBoxLayout, QWidget)
+
+from . import blender, online, paths, scan
+from .library import TYPES, Library, search
+from .render import TOO_BIG, Page, Previews, smallest, spec_for
+from .server import Server, tiny
+
+CARD = 168
+CHECK_EVERY = 5 * 60            # seconds between looks for new files, and only while in use
+KEEP_PICTURES = 250             # in memory, 0.4 MB each; the rest is read from the drive again
+FOLDER = Qt.ItemDataRole.UserRole + 1
+
+
+def size_text(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1000
+
+
+def reveal(path):
+    """Shows a file in the file manager, selected if the file manager can."""
+    url = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+    try:
+        r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
+                            "--object-path", "/org/freedesktop/FileManager1", "--method",
+                            "org.freedesktop.FileManager1.ShowItems", json.dumps([url]), ""],
+                           capture_output=True, timeout=5)
+        if r.returncode == 0:
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+
+
+class Work(QObject):
+    """Runs a function on another thread and hands its result back to the window."""
+    done = pyqtSignal(object, object)           # result, error
+    step = pyqtSignal(object)
+
+    def __init__(self, parent, fn, then, step=None):
+        super().__init__(parent)
+        self.done.connect(lambda r, e: (then(r, e), self.deleteLater()))
+        if step:
+            self.step.connect(step)
+
+        def run():
+            try:
+                result = (fn(), None)
+            except Exception as e:
+                result = (None, e)
+            try:
+                self.done.emit(*result)
+            except RuntimeError:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+
+# ---- the grid --------------------------------------------------------------------------------
+
+class Cards(QAbstractListModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.items, self.pictures, self.rows = [], {}, None
+        self.none = set()                       # looked at, has no picture
+        self.checked = lambda item: False
+        self.keep = KEEP_PICTURES
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.items)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.UserRole:
+            return self.items[index.row()]
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole,
+                    Qt.ItemDataRole.AccessibleTextRole):
+            return self.items[index.row()].name
+        return None
+
+    def flags(self, index):
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled
+
+    def set_items(self, items):
+        self.beginResetModel()
+        self.items, self.rows = items, None
+        self.endResetModel()
+
+    def row_of(self, id_):
+        if self.rows is None:
+            self.rows = {a.id: i for i, a in enumerate(self.items)}
+        return self.rows.get(id_, -1)
+
+    def set_picture(self, id_, img):
+        if img.isNull():
+            self.none.add(id_)
+        else:
+            self.none.discard(id_)
+            self.pictures[id_] = QPixmap.fromImage(img)
+            while len(self.pictures) > self.keep:
+                del self.pictures[next(iter(self.pictures))]
+        row = self.row_of(id_)
+        if row >= 0:
+            i = self.index(row)
+            self.dataChanged.emit(i, i)
+
+
+class CardPainter(QStyledItemDelegate):
+    def __init__(self, view, model):
+        super().__init__(view)
+        self.view, self.cards = view, model
+
+    def sizeHint(self, option, index):
+        return QSize(self.view.cell, self.view.cell + 40)
+
+    def paint(self, p, option, index):
+        item = index.data(Qt.ItemDataRole.UserRole)
+        pal = option.palette
+        r = option.rect.adjusted(6, 4, -6, -4)
+        box = QRect(r.left(), r.top(), r.width(), r.width())
+        p.save()
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        on = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0x24, 0x27, 0x2b) if not hover else QColor(0x2f, 0x33, 0x38))
+        p.drawRoundedRect(box, 8, 8)
+        pic = self.cards.pictures.get(item.id)
+        if pic:
+            inner = box.adjusted(6, 6, -6, -6)
+            s = pic.size().scaled(inner.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            spot = QRect(QPoint(0, 0), s)
+            spot.moveCenter(inner.center())
+            p.drawPixmap(spot, pic)
+        else:
+            p.setPen(QColor(0x9a, 0xa0, 0xa6))
+            f = QFont(option.font)
+            waiting = item.id not in self.cards.none
+            if not waiting:
+                f.setPointSizeF(f.pointSizeF() * 1.4)
+                f.setBold(True)
+            p.setFont(f)
+            text = "…" if waiting else getattr(item, "ext", "").upper() or "?"
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+            p.setFont(option.font)
+        if self.cards.checked(item):
+            dot = QRect(box.right() - 26, box.top() + 6, 20, 20)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0x27, 0xae, 0x60))
+            p.drawEllipse(dot)
+            p.setPen(QColor("white"))
+            p.drawText(dot, Qt.AlignmentFlag.AlignCenter, "✓")
+        if on:
+            pen = p.pen()
+            pen.setColor(pal.color(QPalette.ColorRole.Highlight))
+            pen.setWidth(3)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(box.adjusted(1, 1, -1, -1), 8, 8)
+        fm = option.fontMetrics
+        line = QRect(r.left() + 2, box.bottom() + 4, r.width() - 4, fm.height())
+        p.setPen(pal.color(QPalette.ColorRole.Text))
+        p.drawText(line, Qt.AlignmentFlag.AlignVCenter, fm.elidedText(item.name, Qt.TextElideMode.ElideRight, line.width()))
+        line.translate(0, fm.height())
+        p.setPen(pal.color(QPalette.ColorRole.PlaceholderText))
+        p.drawText(line, Qt.AlignmentFlag.AlignVCenter,
+                   fm.elidedText(item.subtitle(), Qt.TextElideMode.ElideRight, line.width()))
+        p.restore()
+
+
+class Grid(QListView):
+    drag = pyqtSignal(list)
+    seen = pyqtSignal()
+    look = pyqtSignal()
+    zoomed = pyqtSignal(int)
+
+    def __init__(self, model):
+        super().__init__()
+        self.cell = CARD
+        self.setModel(model)
+        self.setItemDelegate(CardPainter(self, model))
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setMovement(QListView.Movement.Static)
+        self.setUniformItemSizes(True)
+        self.setLayoutMode(QListView.LayoutMode.Batched)
+        self.setBatchSize(2000)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setMouseTracking(True)
+        self.soon = QTimer(self, singleShot=True, interval=60)
+        self.soon.timeout.connect(self.seen)
+        self.verticalScrollBar().valueChanged.connect(lambda: self.soon.start())
+        self.doubleClicked.connect(lambda i: self.look.emit())
+        model.modelReset.connect(lambda: self.soon.start())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.soon.start()
+
+    def startDrag(self, actions):
+        items = self.chosen()
+        if items:
+            self.drag.emit(items)
+
+    def chosen(self):
+        rows = sorted(i.row() for i in self.selectionModel().selectedIndexes())
+        return [self.model().items[r] for r in rows]
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Space and not e.modifiers():
+            self.look.emit()
+            return
+        super().keyPressEvent(e)
+
+    def keyboardSearch(self, text):
+        pass                                    # typing goes to the search box
+
+    def wheelEvent(self, e):
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.cell = max(96, min(320, self.cell + (16 if e.angleDelta().y() > 0 else -16)))
+            self.scheduleDelayedItemsLayout()
+            self.zoomed.emit(self.cell)
+            e.accept()
+            return
+        super().wheelEvent(e)
+
+    def on_screen(self):
+        n = self.model().rowCount()
+        if not n:
+            return []
+        w, h = self.viewport().width(), self.viewport().height()
+        per_row = max(1, w // max(1, self.cell))
+        top = self.indexAt(QPoint(self.cell // 2, 4))
+        for y in (30, 60):
+            if not top.isValid():
+                top = self.indexAt(QPoint(self.cell // 2, y))
+        first = top.row() if top.isValid() else 0
+        count = (h // (self.cell + 40) + 3) * per_row
+        self.model().keep = max(KEEP_PICTURES, 2 * count)
+        return self.model().items[first:first + count]
+
+
+class FileList(QListWidget):
+    """The files an asset is made of. Dragging from here gives the plain files to any program."""
+
+    def __init__(self):
+        super().__init__()
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.setIconSize(QSize(36, 36))
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+
+    def startDrag(self, actions):
+        files = [i.data(FOLDER) for i in self.selectedItems()]
+        if files:
+            start_drag(self, files, self.selectedItems()[0].icon().pixmap(48, 48))
+
+
+def start_drag(source, files, pixmap):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(f) for f in files])
+    d = QDrag(source)
+    d.setMimeData(mime)
+    if pixmap and not pixmap.isNull():
+        small = pixmap.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        d.setPixmap(small)
+        d.setHotSpot(QPoint(-12, -12))          # beside the pointer, so the target stays visible
+    return d.exec(Qt.DropAction.CopyAction)
+
+
+# ---- the big viewer ----------------------------------------------------------------------------
+
+class Viewer(QWidget):
+    closed = pyqtSignal()
+    move = pyqtSignal(int)
+    said = pyqtSignal(dict)
+
+    def __init__(self, server, parent):
+        super().__init__(parent)
+        self.server, self.view, self.ready, self.asset = server, None, False, None
+        self.unload = QTimer(self, singleShot=True, interval=20000)     # gives the memory back
+        self.unload.timeout.connect(self.drop_view)
+        self.setAutoFillBackground(True)
+        pal = self.palette()
+        pal.setColor(QPalette.ColorRole.Window, QColor(0x17, 0x19, 0x1c))
+        for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText, QPalette.ColorRole.Text):
+            pal.setColor(role, QColor("#dddddd"))
+        self.setPalette(pal)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.title = QLabel()
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        hint = QLabel("Space or Esc closes · ← → next asset · Tab next view")
+        close = QToolButton(text="✕", autoRaise=True, toolTip="Close")
+        close.clicked.connect(self.close_it)
+        top = QHBoxLayout()
+        top.addWidget(self.title, 1)
+        top.addWidget(hint)
+        top.addWidget(close)
+        self.lay = QVBoxLayout(self)
+        self.lay.addLayout(top)
+        self.hide()
+
+    def make_view(self):
+        self.ready = False
+        self.view = QWebEngineView(self)
+        page = Page(self.view)
+        page.setBackgroundColor(QColor(0x17, 0x19, 0x1c))
+        page.said.connect(self.heard)
+        page.renderProcessTerminated.connect(self.crashed)
+        self.view.setPage(page)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.view.setAcceptDrops(False)
+        self.lay.addWidget(self.view, 1)
+        self.view.setUrl(QUrl(self.server.page()))
+        self.view.installEventFilter(self)
+        QApplication.instance().installEventFilter(self)
+
+    def drop_view(self):
+        if self.view:
+            QApplication.instance().removeEventFilter(self)
+            self.view.deleteLater()
+            self.view, self.ready = None, False
+
+    def crashed(self, *a):
+        self.drop_view()
+        self.title.setText(f"{self.asset.name}: this file is too much for the 3D view")
+
+    def heard(self, m):
+        if m["what"] == "ready":
+            self.ready = True
+            self.send()
+        self.said.emit(m)
+        if os.environ.get('OPENDEX_DEBUG'):
+            print('[viewer]', m, flush=True)
+
+    def show_asset(self, asset):
+        self.unload.stop()
+        self.asset = asset
+        self.title.setText(f"{asset.name}  ·  {asset.subtitle()}")
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self.setFocus()
+        if self.view is None:
+            self.make_view()
+        else:
+            self.send()
+
+    def send(self):
+        if not (self.ready and self.asset):
+            return
+        a = self.asset
+        if a.type == "project":
+            from .render import cache_path
+            p = cache_path(a)
+            spec = {"type": "image", "url": self.server.url(p if os.path.exists(p) else a.main)}
+        elif smallest(a) > TOO_BIG.get(a.type, 1 << 60):
+            spec = {"type": "none", "why": "it would take more memory than is safe. Dragging it out still works"}
+        else:
+            spec = spec_for(a, self.server, 2048)
+        self.view.page().runJavaScript(f"show({json.dumps(spec)}); 0")
+
+    def close_it(self):
+        if self.isVisible():
+            self.hide()
+            self.asset = None
+            if self.view and self.ready:
+                self.view.page().runJavaScript("hide(); 0")
+            self.unload.start()
+            self.closed.emit()
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Type.KeyPress and self.isVisible() and isinstance(obj, QWidget) \
+                and (obj is self or self.isAncestorOf(obj)):
+            return self.key(e)
+        return False
+
+    def key(self, e):
+        k = e.key()
+        if k in (Qt.Key.Key_Space, Qt.Key.Key_Escape):
+            if not e.isAutoRepeat():
+                self.close_it()
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+            self.move.emit(-1)
+        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+            self.move.emit(1)
+        elif k in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            if self.view:
+                self.view.page().runJavaScript(f"nextView({1 if k == Qt.Key.Key_Tab else -1}); 0")
+        else:
+            return False
+        return True
+
+
+# ---- the window --------------------------------------------------------------------------------
+
+class Bar(QFrame):
+    """One line at the top with something to know or do."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.text = QLabel(wordWrap=True)
+        self.button = QPushButton()
+        self.close_ = QToolButton(text="✕", autoRaise=True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 4, 4, 4)
+        lay.addWidget(self.text, 1)
+        lay.addWidget(self.button)
+        lay.addWidget(self.close_)
+        self.close_.clicked.connect(self.closed)
+        self.button.clicked.connect(lambda: self.act and self.act())
+        self.act = self.on_close = None
+        self.hide()
+
+    def say(self, text, button="", act=None, on_close=None):
+        self.text.setText(text)
+        self.button.setText(button)
+        self.button.setVisible(bool(button))
+        self.act, self.on_close = act, on_close
+        self.show()
+
+    def closed(self):
+        self.hide()
+        if self.on_close:
+            self.on_close()
+
+
+class Browser(QWidget):
+    """Search, type buttons and the grid: used by both tabs."""
+
+    def __init__(self, types, hint):
+        super().__init__()
+        self.cards = Cards(self)
+        self.grid = Grid(self.cards)
+        self.search = QLineEdit(placeholderText=hint, clearButtonEnabled=True)
+        self.type = None
+        row = QHBoxLayout()
+        self.search.setMinimumWidth(150)
+        row.addWidget(self.search, 1)
+        self.kinds = QButtonGroup(self)
+        self.kinds.setExclusive(False)
+        for key, label in types:
+            b = QPushButton(label, checkable=True)
+            b.setProperty("kind", key)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.kinds.addButton(b)
+            row.addWidget(b)
+        self.kinds.buttonClicked.connect(self.kind)
+        self.ext = QComboBox(toolTip="File type")
+        self.sort = QComboBox(toolTip="Order")
+        row.addWidget(self.ext)
+        row.addWidget(self.sort)
+        self.empty = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.grid)
+        self.stack.addWidget(self.empty)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(row)
+        lay.addWidget(self.stack, 1)
+        self.changed = lambda: None
+
+    def kind(self, button):
+        for b in self.kinds.buttons():
+            if b is not button:
+                b.setChecked(False)
+        self.type = button.property("kind") if button.isChecked() else None
+        self.changed()
+
+    def show_items(self, items, empty):
+        """Shows items and keeps what was selected selected."""
+        keep = {a.id for a in self.grid.chosen()}
+        top = self.grid.verticalScrollBar().value()
+        self.cards.set_items(items)
+        if keep:
+            sel = self.grid.selectionModel()
+            for id_ in keep:
+                row = self.cards.row_of(id_)
+                if row >= 0:
+                    sel.select(self.cards.index(row), QItemSelectionModel.SelectionFlag.Select)
+                    sel.setCurrentIndex(self.cards.index(row), QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.grid.verticalScrollBar().setValue(top)
+        self.empty.setText(empty)
+        self.stack.setCurrentIndex(0 if items else 1)
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("OpenDex")
+        self.resize(1320, 820)
+        self.settings = paths.load_settings()
+        self.roots = [r for r in self.settings.get("folders", []) if isinstance(r, str)]
+        self.offline = set()
+        self.server = Server()
+        self.lib = Library()
+        self.previews = Previews(self.server, self)
+        self.previews.ready.connect(self.picture)
+        self.previews.left.connect(self.progress)
+        self.online_ready.connect(self.online_picture)
+        self.scanner, self.again, self.buffer = None, [], b""
+        self.folder = ""
+
+        self.tabs = QTabBar(drawBase=False, expanding=False)
+        self.tabs.addTab("My assets")
+        self.tabs.addTab("Free online")
+        self.tabs.currentChanged.connect(self.tab)
+        self.bar = Bar()
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.make_welcome())
+        self.pages.addWidget(self.make_local())
+        self.pages.addWidget(self.make_online())
+        middle = QWidget()
+        lay = QVBoxLayout(middle)
+        lay.addWidget(self.tabs)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.pages, 1)
+        self.setCentralWidget(middle)
+        self.status = QLabel()
+        self.statusBar().addWidget(self.status, 1)
+        self.blender_button = QPushButton("Set up Blender", flat=True)
+        self.blender_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.blender_button.clicked.connect(self.setup_blender)
+        self.statusBar().addPermanentWidget(self.blender_button)
+        self.viewer = Viewer(self.server, middle)
+        self.viewer.move.connect(self.step)
+        self.viewer.closed.connect(self.viewer_closed)
+
+        for key, fn in (("Ctrl+F", self.focus_search), ("Ctrl+O", self.add_folder), ("F5", self.refresh)):
+            QShortcut(QKeySequence(key), self, activated=fn)
+        self.typing = QTimer(self, singleShot=True, interval=0)
+        self.typing.timeout.connect(self.apply)
+        self.rebuild = QTimer(self, singleShot=True, interval=400)
+        self.rebuild.timeout.connect(self.library_changed)
+        self.watch = QFileSystemWatcher(self)
+        self.watch_soon = QTimer(self, singleShot=True, interval=1500)
+        self.watch.directoryChanged.connect(lambda p: self.watch_soon.isActive() or self.watch_soon.start())
+        self.watch_soon.timeout.connect(self.check_changes)
+        self.looked, self.stale = 0, False
+        QApplication.instance().applicationStateChanged.connect(self.in_use)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
+
+        if self.roots:
+            try:
+                db = scan.open_index()
+                self.lib.load(db, self.roots)
+                db.close()
+            except Exception as e:              # the scan makes a new index
+                print(f"index: {e}", file=sys.stderr)
+            self.library_changed()
+        self.tab(0)
+        QTimer.singleShot(200, self.refresh)
+        QTimer.singleShot(600, self.check_blender)
+
+    # -- making the window
+    def make_welcome(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.addStretch(1)
+        big = QLabel("Pick a folder with your 3D models, textures or HDRIs",
+                     alignment=Qt.AlignmentFlag.AlignCenter)
+        f = big.font()
+        f.setPointSizeF(f.pointSizeF() * 1.7)
+        big.setFont(f)
+        small = QLabel("It can be as messy as you like. Nothing in it gets moved, renamed or changed.",
+                       alignment=Qt.AlignmentFlag.AlignCenter)
+        pick = QPushButton(QIcon.fromTheme("folder-open"), "Select a folder")
+        pick.clicked.connect(self.add_folder)
+        lay.addWidget(big)
+        lay.addWidget(small)
+        lay.addSpacing(12)
+        lay.addWidget(pick, 0, Qt.AlignmentFlag.AlignCenter)
+        lay.addStretch(2)
+        return page
+
+    def make_local(self):
+        self.local = Browser(TYPES, "Search your assets  (Ctrl+F)")
+        b = self.local
+        b.changed = self.apply
+        b.search.textChanged.connect(lambda: self.typing.start())
+        b.search.returnPressed.connect(b.grid.setFocus)
+        b.ext.addItem("All files", None)
+        b.ext.activated.connect(lambda: self.apply())
+        for label, key in (("Name", "name"), ("Newest", "newest"), ("Biggest", "size")):
+            b.sort.addItem(label, key)
+        b.sort.activated.connect(lambda: self.apply())
+        b.grid.cell = self.settings.get("card", CARD) if isinstance(self.settings.get("card"), int) else CARD
+        b.grid.zoomed.connect(lambda n: self.keep("card", n))
+        b.grid.seen.connect(lambda: self.previews.want(
+            [a for a in b.grid.on_screen() if a.id not in b.cards.pictures and a.id not in b.cards.none]))
+        b.grid.look.connect(self.open_viewer)
+        b.grid.drag.connect(self.drag_assets)
+        b.grid.selectionModel().selectionChanged.connect(lambda *a: self.details())
+        b.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        b.grid.customContextMenuRequested.connect(self.asset_menu)
+
+        self.tree = QTreeView(headerHidden=True)
+        self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tree_model = QStandardItemModel(self)
+        self.tree.setModel(self.tree_model)
+        self.tree.selectionModel().currentChanged.connect(self.pick_folder)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.folder_menu)
+        add = QPushButton(QIcon.fromTheme("folder-new"), "Add a folder")
+        add.clicked.connect(self.add_folder)
+        left = QWidget()
+        lay = QVBoxLayout(left)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.tree, 1)
+        lay.addWidget(add)
+
+        self.d_name = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        f = self.d_name.font()
+        f.setBold(True)
+        self.d_name.setFont(f)
+        self.d_picture = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.d_picture.setFixedHeight(220)
+        self.d_info = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.d_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.d_size = QComboBox(toolTip="Texture size to use when you drag it out")
+        self.d_size.activated.connect(lambda: self.keep("texture_size", self.d_size.currentData()))
+        self.d_show = QPushButton(QIcon.fromTheme("document-open-folder"), "Show in folder")
+        self.d_show.clicked.connect(lambda: self.d_asset and reveal(self.d_asset.main))
+        self.d_files = FileList()
+        self.d_hint = QLabel("Drag files from here into any program.", wordWrap=True)
+        right = QWidget()
+        lay = QVBoxLayout(right)
+        lay.setContentsMargins(0, 0, 0, 0)
+        for w in (self.d_picture, self.d_name, self.d_info, self.d_size, self.d_show, self.d_files, self.d_hint):
+            lay.addWidget(w, 1 if w is self.d_files else 0)
+        self.d_asset = None
+
+        split = QSplitter()
+        split.addWidget(left)
+        split.addWidget(b)
+        split.addWidget(right)
+        split.setSizes([220, 820, 280])
+        split.setStretchFactor(1, 1)
+        split.setChildrenCollapsible(False)
+        self.details()
+        return split
+
+    def make_online(self):
+        self.web = Browser([t for t in TYPES if t[0] in ("material", "model", "hdri")],
+                           "Search free textures, models and HDRIs  (Ctrl+F)")
+        b = self.web
+        b.changed = self.apply_online
+        b.search.textChanged.connect(lambda: self.apply_online())
+        b.ext.addItem("All sites", None)
+        for s in online.SOURCES:
+            b.ext.addItem(s, s)
+        b.ext.setToolTip("Website")
+        b.ext.activated.connect(lambda: self.apply_online())
+        b.sort.addItem("Newest", "newest")
+        b.sort.addItem("Name", "name")
+        b.sort.activated.connect(lambda: self.apply_online())
+        b.cards.checked = lambda it: self.have(it)
+        b.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        b.grid.seen.connect(self.want_online)
+        b.grid.drag.connect(self.drag_online)
+        b.grid.look.connect(self.open_online)
+        b.grid.selectionModel().selectionChanged.connect(lambda *a: self.online_details())
+        self.o_name = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        f = self.o_name.font()
+        f.setBold(True)
+        self.o_name.setFont(f)
+        self.o_picture = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.o_picture.setFixedHeight(220)
+        self.o_info = QLabel(wordWrap=True)
+        self.o_size = QComboBox()
+        self.o_get = QPushButton(QIcon.fromTheme("download"), "Download")
+        self.o_get.clicked.connect(self.download)
+        self.o_bar = QProgressBar()
+        self.o_stop = QPushButton("Cancel")
+        self.o_stop.clicked.connect(self.stop_download)
+        self.o_open = QPushButton("Show in My assets")
+        self.o_open.clicked.connect(self.open_online)
+        self.o_page = QPushButton("Open its web page", flat=True)
+        self.o_page.clicked.connect(lambda: self.o_item and QDesktopServices.openUrl(QUrl(self.o_item.page)))
+        right = QWidget()
+        lay = QVBoxLayout(right)
+        lay.setContentsMargins(0, 0, 0, 0)
+        for w in (self.o_picture, self.o_name, self.o_info, self.o_size, self.o_get, self.o_bar, self.o_stop,
+                  self.o_open, self.o_page):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        split = QSplitter()
+        split.addWidget(b)
+        split.addWidget(right)
+        split.setSizes([1040, 280])
+        split.setStretchFactor(0, 1)
+        split.setChildrenCollapsible(False)
+        self.o_item, self.o_choices, self.o_cache = None, [], {}
+        self.items, self.loading, self.jobs = {}, set(), {}
+        self.o_pool = QThreadPool(self)
+        self.o_pool.setMaxThreadCount(3)
+        self.o_asked = set()
+        self.online_details()
+        return split
+
+    # -- small things
+    def keep(self, key, value):
+        self.settings[key] = value
+        try:
+            paths.save_settings(self.settings)
+        except OSError as e:
+            self.bar.say(f"The settings can't be saved: {e.strerror}.")
+
+    def tab(self, i):
+        self.pages.setCurrentIndex(2 if i == 1 else 1 if self.roots else 0)
+        if i == 1:
+            self.load_online()
+        self.progress(self.previews.waiting())
+
+    def browser(self):
+        return self.web if self.tabs.currentIndex() == 1 else self.local
+
+    def focus_search(self):
+        self.viewer.close_it()
+        self.browser().search.setFocus()
+        self.browser().search.selectAll()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QTimer.singleShot(0, lambda: self.viewer.setGeometry(self.centralWidget().rect()))
+
+    def progress(self, left):
+        if self.tabs.currentIndex() == 1:
+            n = self.web.cards.rowCount()
+            self.status.setText(f"{n:,} free assets" if n else "")
+            return
+        n = self.local.cards.rowCount()
+        parts = [f"{n:,} asset{'' if n == 1 else 's'}"] if self.roots else []
+        if self.scanner:
+            parts.append("looking through your folders…")
+        if left:
+            parts.append(f"making previews, {left:,} left")
+        self.status.setText("  ·  ".join(parts))
+
+    # -- folders
+    def add_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Select a folder with 3D assets",
+                                                os.path.expanduser("~"))
+        if path:
+            self.add_root(path)
+
+    def add_root(self, path):
+        path = os.path.abspath(path)
+        if path in ("/", "/proc", "/sys", "/dev"):
+            self.bar.say("That's the whole system. Pick the folder or drive your assets are on.")
+            return
+        for r in self.roots:
+            if path == r or path.startswith(r + "/"):
+                self.bar.say(f"{path} is already in the list, as part of {r}.")
+                return
+        for r in [r for r in self.roots if r.startswith(path + "/")]:
+            self.remove_root(r, ask=False)
+        self.roots.append(path)
+        self.keep("folders", self.roots)
+        self.library_changed()
+        self.tabs.setCurrentIndex(0)
+        self.tab(0)
+        self.start_scan([path])
+
+    def remove_root(self, path, ask=True):
+        if ask and QMessageBox.question(
+                self, "OpenDex", f"Take {path} off the list?\n\nThe folder and its files stay as they are."
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.roots.remove(path)
+        self.lib.drop_root(path)
+        self.offline.discard(path)
+        self.keep("folders", self.roots)
+        try:
+            db = scan.open_index()
+            db.execute("DELETE FROM dirs WHERE root=?", (path,))
+            db.commit()
+            db.close()
+        except Exception as e:
+            print(f"index: {e}", file=sys.stderr)
+        self.folder = ""
+        self.library_changed()
+        self.tab(self.tabs.currentIndex())
+
+    def check_changes(self):
+        """Something changed in a folder. A program writing files all day must not keep this busy."""
+        wait = 20 - (time.monotonic() - self.looked)
+        if not self.isActiveWindow():
+            self.stale = True                   # when the window is used again
+        elif wait > 0:
+            QTimer.singleShot(int(wait * 1000) + 100, lambda: self.watch_soon.isActive() or self.watch_soon.start())
+        else:
+            self.refresh()
+
+    def in_use(self, state):
+        if state == Qt.ApplicationState.ApplicationActive and self.looked and (
+                self.stale or time.monotonic() - self.looked > CHECK_EVERY):
+            self.stale = False
+            self.watch_soon.start()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.WindowStateChange:
+            self.previews.pause(self.isMinimized() or self.viewer.isVisible())
+
+    def refresh(self, full=False):
+        self.start_scan(self.roots, full)
+
+    def start_scan(self, roots, full=False):
+        if not roots:
+            return
+        if self.scanner:
+            self.again += [r for r in roots if r not in self.again]
+            return
+        p = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env.insert("PYTHONPATH", lib)
+        env.insert("PYTHONIOENCODING", "utf-8")
+        p.setProcessEnvironment(env)
+        p.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedErrorChannel)
+        p.readyReadStandardOutput.connect(self.scanned)
+        p.finished.connect(self.scan_done)
+        p.errorOccurred.connect(lambda e: e == QProcess.ProcessError.FailedToStart and self.scan_done())
+        self.scanner, self.buffer = p, b""
+        self.looked = time.monotonic()
+        p.start(sys.executable, ["-m", "opendex.scan"] + (["--full"] if full else []) + list(roots))
+        self.progress(self.previews.waiting())
+
+    def scanned(self):
+        self.buffer += bytes(self.scanner.readAllStandardOutput())
+        *lines, self.buffer = self.buffer.split(b"\n")
+        changed = False
+        for line in lines:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if "done" in m:
+                before = m["done"] in self.offline
+                (self.offline.discard if m["online"] else self.offline.add)(m["done"])
+                changed |= before == m["online"]
+            elif m["root"] in self.roots:
+                self.lib.put(m["dir"], m["root"], m["assets"])
+                changed = True
+        if changed and not self.rebuild.isActive():
+            self.rebuild.start()
+
+    def scan_done(self, *a):
+        if self.scanner is None:
+            return
+        self.scanned()
+        self.scanner.deleteLater()
+        self.scanner = None
+        self.looked = time.monotonic()
+        self.watch_folders()
+        self.progress(self.previews.waiting())
+        if self.again:
+            roots, self.again = [r for r in self.again if r in self.roots], []
+            QTimer.singleShot(500, lambda: self.start_scan(roots))
+
+    def watch_folders(self):
+        """Notice new files right away. Only so many folders: the regular check covers the rest."""
+        want = set([p for r, p in self.lib.dirs][:3000]) | {r for r in self.roots if os.path.isdir(r)}
+        have = set(self.watch.directories())
+        if have - want:
+            self.watch.removePaths(list(have - want))
+        if want - have:
+            self.watch.addPaths(list(want - have))
+
+    def library_changed(self):
+        self.build_tree()
+        exts = {}
+        for a in self.lib.all():
+            exts[a.ext] = exts.get(a.ext, 0) + 1
+        box = self.local.ext
+        now = box.currentData()
+        box.clear()
+        box.addItem("All files", None)
+        for e in sorted(exts):
+            box.addItem(f"{e.upper()} ({exts[e]:,})", e)
+        box.setCurrentIndex(max(0, box.findData(now)))
+        self.apply()
+        self.web.grid.viewport().update()
+
+    def build_tree(self):
+        counts = self.lib.counts()
+        open_ = set()
+
+        def note(parent):
+            for i in range(self.tree_model.rowCount(parent)):
+                ix = self.tree_model.index(i, 0, parent)
+                if self.tree.isExpanded(ix):
+                    open_.add(ix.data(FOLDER))
+                    note(ix)
+        note(QModelIndex())
+        first = self.tree_model.rowCount() == 0
+        self.tree.selectionModel().blockSignals(True)
+        self.tree_model.clear()
+        kids = {}
+        for p in counts:
+            kids.setdefault(os.path.dirname(p), []).append(p)
+        icon = QIcon.fromTheme("folder")
+
+        def item(path, name):
+            it = QStandardItem(icon, f"{name}  ({counts.get(path, 0):,})")
+            it.setData(path, FOLDER)
+            it.setToolTip(path)
+            return it
+        top = QStandardItem(QIcon.fromTheme("folder-stash", icon), f"All assets  ({len(self.lib.all()):,})")
+        top.setData("", FOLDER)
+        self.tree_model.appendRow(top)
+        items = {"": top}
+        for root in self.roots:
+            it = item(root, os.path.basename(root) or root)
+            if root in self.offline:
+                it.setText(f"{os.path.basename(root) or root}  (not connected)")
+                it.setEnabled(True)
+            self.tree_model.appendRow(it)
+            stack = [(root, it)]
+            while stack:
+                path, parent = stack.pop()
+                items[path] = parent
+                for k in sorted(kids.get(path, []), key=str.lower):
+                    child = item(k, os.path.basename(k))
+                    parent.appendRow(child)
+                    stack.append((k, child))
+        for path in open_ | (set(self.roots) if first and len(self.roots) == 1 else set()):
+            if path in items:
+                self.tree.setExpanded(items[path].index(), True)
+        if self.folder not in items:
+            self.folder = ""
+        self.tree.setCurrentIndex(items[self.folder].index())
+        self.tree.selectionModel().blockSignals(False)
+
+    def pick_folder(self, index, old=None):
+        path = index.data(FOLDER)
+        if path is not None and path != self.folder:
+            self.folder = path
+            self.local.grid.verticalScrollBar().setValue(0)
+            self.apply()
+
+    def folder_menu(self, pos):
+        ix = self.tree.indexAt(pos)
+        path = ix.data(FOLDER) if ix.isValid() else None
+        m = QMenu(self)
+        if path:
+            m.addAction(QIcon.fromTheme("document-open-folder"), "Open folder",
+                        lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+        m.addAction(QIcon.fromTheme("view-refresh"), "Look through everything again", lambda: self.refresh(True))
+        if path in self.roots:
+            m.addAction(QIcon.fromTheme("list-remove"), "Take off the list", lambda: self.remove_root(path))
+        m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    # -- my assets
+    def apply(self):
+        b = self.local
+        text = b.search.text()
+        items = search(self.lib.under(self.folder), text, b.type, b.ext.currentData(), b.sort.currentData())
+        if text.strip() or b.type or b.ext.currentData():
+            empty = "Nothing found."
+            if self.folder:
+                empty += " Click “All assets” on the left to search everywhere."
+        elif self.scanner or self.rebuild.isActive():
+            empty = "Looking through your folders…"
+        elif self.folder in self.offline:
+            empty = "This drive isn't connected."
+        else:
+            empty = "No 3D models, textures or HDRIs in here."
+        b.show_items(items, empty)
+        self.details()
+        self.progress(self.previews.waiting())
+
+    def picture(self, id_, img):
+        self.local.cards.set_picture(id_, img)
+        if self.d_asset and self.d_asset.id == id_:
+            self.details_picture()
+
+    def details_picture(self):
+        pic = self.local.cards.pictures.get(self.d_asset.id)
+        self.d_picture.setPixmap(pic.scaled(260, 216, Qt.AspectRatioMode.KeepAspectRatio,
+                                            Qt.TransformationMode.SmoothTransformation) if pic else QPixmap())
+
+    def details(self):
+        chosen = self.local.grid.chosen()
+        a = self.d_asset = chosen[0] if len(chosen) == 1 else None
+        for w in (self.d_picture, self.d_info, self.d_show, self.d_files, self.d_hint):
+            w.setVisible(a is not None)
+        self.d_size.hide()
+        self.d_files.clear()
+        if not a:
+            self.d_name.setText(f"{len(chosen)} selected" if chosen else
+                                "Click an asset to see its files.\n\nSpace opens it big.")
+            return
+        self.d_name.setText(a.name)
+        self.details_picture()
+        total = 0
+        sizes = set()
+        for f in a.files:
+            path = os.path.join(a.dir, f[0])
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                pass
+            sizes.add(f[2])
+            it = QListWidgetItem(QIcon.fromTheme("image-x-generic" if f[1] not in ("", "model") else "document-open"),
+                                 f"{f[0]}\n{a.file_label(f)}")
+            it.setData(FOLDER, path)
+            it.setToolTip(path)
+            self.d_files.addItem(it)
+        self.d_info.setText(f"{a.subtitle()}\n{size_text(total)}\n{a.dir}")
+        sizes = sorted(s for s in sizes if s >= 1024)
+        if a.type == "material" and len(sizes) > 1:
+            self.d_size.clear()
+            for s in (1024, 2048, 4096, 8192):
+                self.d_size.addItem(f"Drag out up to {s // 1024}K", s)
+            self.d_size.addItem("Drag out the biggest size", 0)
+            self.d_size.setCurrentIndex(max(0, self.d_size.findData(self.settings.get("texture_size", 2048))))
+            self.d_size.show()
+        if a.type in ("material", "image"):
+            self.small_icons(a)
+
+    def small_icons(self, a):
+        def load():
+            time.sleep(0.25)                    # not for every asset passed with the arrow keys
+            out = []
+            for i, f in enumerate(a.files[:40]):
+                if a is not self.d_asset:
+                    break
+                if not f[0].lower().endswith(".exr"):
+                    out.append((i, tiny(os.path.join(a.dir, f[0]))))
+            return out
+
+        def show(result, error):
+            if a is self.d_asset and result:
+                for i, img in result:
+                    if not img.isNull() and i < self.d_files.count():
+                        self.d_files.item(i).setIcon(QIcon(QPixmap.fromImage(img)))
+        Work(self, load, show)
+
+    def asset_menu(self, pos):
+        items = self.local.grid.chosen()
+        if not items:
+            return
+        a = items[0]
+        m = QMenu(self)
+        if len(items) == 1:
+            m.addAction(QIcon.fromTheme("view-preview"), "Look at it  (Space)", self.open_viewer)
+            m.addAction(QIcon.fromTheme("document-open"), "Open with its program",
+                        lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(a.main)))
+            m.addAction(QIcon.fromTheme("document-open-folder"), "Show in folder", lambda: reveal(a.main))
+            m.addAction(QIcon.fromTheme("edit-copy-path"), "Copy its location",
+                        lambda: QApplication.clipboard().setText(a.main))
+
+        def copy():
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(p) for i in items for p in i.paths()])
+            QApplication.clipboard().setMimeData(mime)
+        m.addAction(QIcon.fromTheme("edit-copy"), "Copy the files", copy)
+        m.exec(self.local.grid.viewport().mapToGlobal(pos))
+
+    def plain_files(self, a):
+        limit = self.settings.get("texture_size", 2048)
+        if a.type == "material":
+            return list(a.maps(limit if isinstance(limit, int) else 2048).values())
+        if a.type == "hdri":
+            return [a.main]
+        return a.paths()
+
+    def drag_assets(self, items):
+        """To Blender goes one note that says which asset it is, to anything else its files."""
+        gone = [a for a in items if not os.path.exists(a.main)]
+        if gone:
+            self.bar.say(f"{gone[0].name} isn't there any more, or its drive isn't connected.")
+            self.refresh()
+            return
+        pic = self.local.cards.pictures.get(items[0].id)
+        if blender.running():
+            if blender.installed():
+                if len(items) == 1 and blender.takes(items[0]):
+                    try:
+                        path = blender.drop_file(items[0], self.settings.get("texture_size", 2048))
+                    except OSError as e:
+                        self.bar.say(f"This can't be dragged: {e.strerror}.")
+                        return
+                    start_drag(self.local.grid, [path], pic)
+                    return
+            else:
+                self.offer_blender()
+        start_drag(self.local.grid, [f for a in items for f in self.plain_files(a)], pic)
+
+    # -- the big viewer
+    def open_viewer(self):
+        chosen = self.local.grid.chosen()
+        ix = self.local.grid.currentIndex()
+        a = ix.data(Qt.ItemDataRole.UserRole) if ix.isValid() else chosen[0] if chosen else None
+        if a:
+            self.previews.pause(True)
+            self.viewer.show_asset(a)
+
+    def viewer_closed(self):
+        self.previews.pause(False)
+        self.local.grid.setFocus()
+
+    def step(self, d):
+        row = self.local.grid.currentIndex().row() + d
+        if 0 <= row < self.local.cards.rowCount():
+            ix = self.local.cards.index(row)
+            self.local.grid.setCurrentIndex(ix)
+            self.viewer.show_asset(ix.data(Qt.ItemDataRole.UserRole))
+
+    # -- Blender
+    def check_blender(self):
+        def done(result, error):
+            have, ready = result or (False, False)
+            self.blender_button.setVisible(have)
+            self.blender_button.setText("Blender is set up ✓" if ready else "Set up Blender")
+            if have and not ready and not self.settings.get("blender_asked"):
+                self.offer_blender()
+        Work(self, lambda: (bool(blender.commands()), blender.installed()), done)
+
+    def offer_blender(self):
+        self.bar.say("Drag textures, models and HDRIs straight into Blender, with the material already set up.",
+                     "Set up Blender", self.setup_blender, lambda: self.keep("blender_asked", True))
+
+    def setup_blender(self):
+        self.bar.say("Setting up Blender…")
+        self.blender_button.setEnabled(False)
+
+        def done(problem, error):
+            self.blender_button.setEnabled(True)
+            problem = str(error) if error else problem
+            if problem:
+                short, _, details = problem.partition("\n\n")
+                self.bar.say(short, "Details" if details else "",
+                             lambda: QMessageBox.information(self, "OpenDex", details))
+                return
+            self.keep("blender_asked", True)
+            self.blender_button.setText("Blender is set up ✓")
+            self.bar.say("Blender is ready. Drag a texture onto an object, or a model or HDRI into the 3D view."
+                         + (" Close and reopen Blender first." if blender.running() else ""))
+        Work(self, blender.install, done)
+
+    # -- free online assets
+    def load_online(self):
+        for name in online.SOURCES:
+            if name in self.items or name in self.loading:
+                continue
+            self.loading.add(name)
+
+            def done(result, error, name=name):
+                self.loading.discard(name)
+                if error:
+                    self.bar.say(f"{name}: {online.explain(error)}", "Try again", self.retry_online)
+                else:
+                    self.items[name] = result[0]
+                self.apply_online()
+            Work(self, online.LISTS[name], done)
+        self.apply_online()
+
+    def retry_online(self):
+        self.bar.hide()
+        self.load_online()
+
+    def apply_online(self):
+        b = self.web
+        words = b.search.text().lower().split()
+        site = b.ext.currentData()
+        items = [i for name, part in self.items.items() if not site or site == name for i in part
+                 if (not b.type or i.type == b.type) and all(w in i.low for w in words)]
+        if b.sort.currentData() == "name":
+            items.sort(key=lambda i: i.name.lower())
+        else:                                   # each site newest first, taking turns
+            place, turn = {}, {}
+            for i in sorted(items, key=lambda i: -i.date):
+                turn[i.source] = turn.get(i.source, 0) + 1
+                place[i.id] = turn[i.source]
+            items.sort(key=lambda i: (place[i.id], i.source))
+        b.show_items(items, "Loading…" if self.loading else "Nothing found." if self.items else
+                     "The free libraries can't be reached right now.")
+        self.online_details()
+        if self.tabs.currentIndex() == 1:
+            self.progress(0)
+
+    def want_online(self):
+        if self.tabs.currentIndex() != 1:
+            return
+        cards = self.web.cards
+        for item in self.web.grid.on_screen():
+            if item.id in cards.pictures or item.id in self.o_asked or not item.thumb:
+                continue
+            self.o_asked.add(item.id)
+            self.o_pool.start(_OnlinePicture(item, self))
+
+    online_ready = pyqtSignal(str, QImage)
+
+    def online_picture(self, id_, img):
+        self.o_asked.discard(id_)
+        self.web.cards.set_picture(id_, img)
+        if img.isNull():
+            self.o_asked.add(id_)               # not again until the next start
+        if self.o_item and self.o_item.id == id_:
+            self.online_details()
+
+    def target(self):
+        """Downloads go into the first folder, or a new one if there's none."""
+        for r in self.roots:
+            if r not in self.offline and os.access(r, os.W_OK):
+                return os.path.join(r, "Free online assets") if os.path.basename(r) != "Free online assets" else r
+        return os.path.expanduser("~/Free online assets")
+
+    def have(self, item):
+        """The folder this was downloaded to, or ''."""
+        places = self.settings.get("downloaded", {})
+        path = places.get(item.id, "") if isinstance(places, dict) else ""
+        return path if path and os.path.isdir(path) else ""
+
+    def online_details(self):
+        chosen = self.web.grid.chosen()
+        item = self.o_item = chosen[0] if chosen else None
+        for w in (self.o_picture, self.o_info, self.o_page):
+            w.setVisible(item is not None)
+        for w in (self.o_size, self.o_get, self.o_bar, self.o_stop, self.o_open):
+            w.hide()
+        if not item:
+            self.o_name.setText("Everything here is free to use for anything, also to sell (CC0).")
+            return
+        self.o_name.setText(item.name)
+        self.o_info.setText(item.subtitle())
+        pic = self.web.cards.pictures.get(item.id)
+        self.o_picture.setPixmap(pic.scaled(260, 216, Qt.AspectRatioMode.KeepAspectRatio,
+                                            Qt.TransformationMode.SmoothTransformation) if pic else QPixmap())
+        if item.id in self.jobs:
+            self.o_bar.show()
+            self.o_stop.show()
+            return
+        self.o_open.setVisible(bool(self.have(item)))
+        options = self.o_cache.get(item.id)
+        if options is None:
+            self.o_get.setText("Looking up sizes…")
+            self.o_get.setEnabled(False)
+            self.o_get.show()
+
+            def done(result, error):
+                if error:
+                    if self.o_item is item:
+                        self.o_info.setText(online.explain(error))
+                        self.o_get.hide()
+                    return
+                self.o_cache[item.id] = result
+                if self.o_item is item:
+                    self.online_details()
+            Work(self, lambda: online.choices(item), done)
+            return
+        if not options:
+            self.o_info.setText(item.subtitle() + "\nThere's nothing to download for this one.")
+            return
+        self.o_size.clear()
+        for label, size, files in options:
+            self.o_size.addItem(f"{label}  ·  {size_text(size)}" if size else label)
+        self.o_size.setCurrentIndex(online.best_choice(options))
+        self.o_size.show()
+        self.o_get.setText("Download again" if self.have(item) else "Download")
+        self.o_get.setEnabled(True)
+        self.o_get.show()
+
+    def download(self):
+        item = self.o_item
+        options = self.o_cache.get(item.id) if item else None
+        if not options or item.id in self.jobs:
+            return
+        choice = options[max(0, self.o_size.currentIndex())]
+        root = self.target()
+        stop = threading.Event()
+        self.jobs[item.id] = stop
+        state = {"at": 0}
+
+        def step(p):
+            if self.o_item is item:
+                self.o_bar.setRange(0, 1000 if p[1] else 0)
+                self.o_bar.setValue(int(1000 * p[0] / p[1]) if p[1] else 0)
+
+        def progress(done, total):
+            if time.monotonic() - state["at"] > 0.1:
+                state["at"] = time.monotonic()
+                work.step.emit((done, total))
+
+        def done(folder, error):
+            del self.jobs[item.id]
+            if error:
+                if not isinstance(error, online.Stopped):
+                    self.bar.say(f"{item.name} couldn't be downloaded. {online.explain(error)}")
+            else:
+                places = self.settings.get("downloaded")
+                places = places if isinstance(places, dict) else {}
+                places[item.id] = folder
+                self.keep("downloaded", places)
+                inside = next((r for r in self.roots if folder.startswith(r + "/")), None)
+                if inside:
+                    self.start_scan([inside])
+                else:
+                    self.roots.append(root)
+                    self.keep("folders", self.roots)
+                    self.start_scan([root])
+                self.web.grid.viewport().update()
+            self.online_details()
+        work = Work(self, lambda: online.download(item, choice, root, progress, stop.is_set), done, step)
+        self.o_bar.setRange(0, 0)
+        self.online_details()
+
+    def stop_download(self):
+        if self.o_item and self.o_item.id in self.jobs:
+            self.jobs[self.o_item.id].set()
+
+    def downloaded_assets(self, item):
+        folder = self.have(item)
+        found = self.lib.under(folder) if folder else []
+        main = [a for a in found if a.type == item.type]
+        return main or found
+
+    def open_online(self):
+        found = self.downloaded_assets(self.o_item) if self.o_item else []
+        if not found:
+            return
+        self.tabs.setCurrentIndex(0)
+        b = self.local
+        b.search.clear()
+        for k in b.kinds.buttons():
+            k.setChecked(False)
+        b.type = None
+        b.ext.setCurrentIndex(0)
+        self.folder = ""
+        self.library_changed()
+        row = b.cards.row_of(found[0].id)
+        if row >= 0:
+            b.grid.setCurrentIndex(b.cards.index(row))
+            b.grid.scrollTo(b.cards.index(row))
+            b.grid.setFocus()
+
+    def drag_online(self, items):
+        found = self.downloaded_assets(items[0])
+        if found:
+            self.drag_assets(found[:1])
+        else:
+            self.bar.say("Download it first, then drag it out.")
+
+    def closeEvent(self, e):
+        for stop in self.jobs.values():
+            stop.set()
+        if self.scanner:
+            self.scanner.finished.disconnect()
+            self.scanner.kill()
+            self.scanner.waitForFinished(2000)
+        self.previews.pause(True)
+        super().closeEvent(e)
+
+
+class _OnlinePicture(QRunnable):
+    def __init__(self, item, window):
+        super().__init__()
+        self.item, self.window = item, window
+
+    def run(self):
+        from .server import read_image
+        try:
+            img = read_image(online.thumb(self.item), 320)
+        except Exception:
+            img = QImage()
+        try:
+            self.window.online_ready.emit(self.item.id, img)
+        except RuntimeError:
+            pass
+
+
+def main():
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.nice(5)                                  # everything else on the computer goes first
+    flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    # 3D is drawn by the graphics card, or the processor where that's not possible. Putting the
+    # page into the window always goes through the processor: some drivers show nothing otherwise.
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+        flags + " --enable-unsafe-swiftshader --ignore-gpu-blocklist --disable-gpu-compositing").strip()
+    paths.move_old()
+    QApplication.setApplicationName("opendex")
+    QApplication.setApplicationDisplayName("OpenDex")
+    QApplication.setDesktopFileName("opendex")
+    app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon.fromTheme("folder-image"))
+    w = Window()
+    for a in sys.argv[1:]:
+        if os.path.isdir(a):
+            w.add_root(a)
+    w.show()
+    return app.exec()
