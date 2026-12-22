@@ -1292,6 +1292,11 @@ class Window(QMainWindow):
             return [a.main]
         return a.paths()
 
+    def say_install(self):
+        self.bar.say(("Blender asks one last time to install a newer OpenDex add-on. From then on it updates by itself. "
+                      if blender.older() else "The first time, Blender asks to install the OpenDex add-on. ")
+                     + "Click OK there and it goes on with what you dragged.")
+
     def drag_assets(self, items):
         """To Blender goes one note that says which asset it is, to anything else its files."""
         gone = [a for a in items if not os.path.exists(a.main)]
@@ -1316,8 +1321,7 @@ class Window(QMainWindow):
                 return
             if not ready:
                 self.blender_ready = False      # looked at again when this window is used next
-                self.bar.say("The first time, Blender asks to install the OpenDex add-on. Click OK there and it "
-                             "goes on with what you dragged.")
+                self.say_install()
             start_drag(self.local.grid, [what], pic)
             return
         start_drag(self.local.grid, [f for a in items for f in self.plain_files(a)], pic)
@@ -1940,8 +1944,7 @@ class Window(QMainWindow):
             return
         if what != note:
             self.blender_ready = False
-            self.bar.say("The first time, Blender asks to install the OpenDex add-on. Click OK there and it "
-                         "goes on with what you dragged.")
+            self.say_install()
         took = start_drag(self.web.grid, [what], self.web.grid.card(item)) != Qt.DropAction.IgnoreAction
         if took and what == note:
             self.fetch_for_blender(item, note)
