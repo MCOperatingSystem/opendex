@@ -45,7 +45,7 @@ class Labels:
 
     def of(self, v, type_):
         """The labels that fit, the surest first."""
-        type_ = {"image": "material", "project": "model"}.get(type_, type_)
+        type_ = {"image": "material", "project": "model", "zip": "material"}.get(type_, type_)
         s = self.v @ v
         fits = [(s[i] - l["from"][type_], l["name"]) for i, l in enumerate(self.all)
                 if s[i] >= l["from"].get(type_, 9)]

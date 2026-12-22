@@ -60,14 +60,57 @@ def _version(path):
         return ""
 
 
-def installed():
-    """True when a Blender here has this version of the add-on."""
+_versions = {}
+
+
+def version_of(exe):
+    """"5.3" for the Blender at this path, or '' when it can't be asked (Flatpak)."""
+    if not exe or exe.startswith("/app/"):
+        return ""
+    if exe not in _versions:
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30,
+                                 errors="replace").stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        m = re.search(r"Blender (\d+\.\d+)", out)
+        _versions[exe] = m.group(1) if m else ""
+    return _versions[exe]
+
+
+def installed(exe=""):
+    """True when this Blender (or, without one, any here) has this version of the add-on."""
     mine = _version(os.path.join(SOURCE, "blender_manifest.toml"))
     config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     homes = [os.path.join(config, "blender"),
              os.path.expanduser(f"~/.var/app/{FLATPAK}/config/blender")]
     return any(_version(p) == mine for h in homes
-               for p in glob.glob(f"{h}/*/extensions/user_default/{ADDON}/blender_manifest.toml"))
+               for p in glob.glob(f"{h}/{version_of(exe) or '*'}/extensions/user_default/{ADDON}/blender_manifest.toml"))
+
+
+def older():
+    """True when a Blender here has another version of the add-on."""
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return bool(glob.glob(f"{config}/blender/*/extensions/user_default/{ADDON}/blender_manifest.toml")
+                + glob.glob(os.path.expanduser(
+                    f"~/.var/app/{FLATPAK}/config/blender/*/extensions/user_default/{ADDON}/blender_manifest.toml")))
+
+
+def pack(path, first=None):
+    """Writes the add-on as a zip that Blender can install."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in ("__init__.py", "blender_manifest.toml"):
+            z.write(os.path.join(SOURCE, name), name)
+        if first:
+            z.writestr("first.opendex", json.dumps(first))
+    return path
+
+
+def first_drop(note, asset):
+    """What to drag into an open Blender without the add-on: Blender asks to install it, and it then
+    goes on with this asset."""
+    return pack(os.path.join(os.path.dirname(note), "OpenDex for Blender.zip"),
+                {"note": note, "time": time.time(), "ask": asset.type in ("material", "image")})
 
 
 def install():
@@ -76,10 +119,7 @@ def install():
     if not cmds:
         return "Blender isn't installed on this computer."
     os.makedirs(paths.DATA, exist_ok=True)
-    zip_path = os.path.join(paths.DATA, ADDON + ".zip")
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("__init__.py", "blender_manifest.toml"):
-            z.write(os.path.join(SOURCE, name), name)
+    zip_path = pack(os.path.join(paths.DATA, ADDON + ".zip"))
     errors, good = [], 0
     for cmd in cmds:
         try:
@@ -107,7 +147,7 @@ def install():
 
 
 def takes(asset):
-    if asset.type in ("material", "hdri"):
+    if asset.type in ("material", "hdri", "image"):
         return True
     return asset.type in ("model", "project") and asset.ext in TAKES
 
@@ -117,6 +157,8 @@ def drop_file(asset, texture_size=0):
     data = {"name": asset.name, "type": asset.type, "ext": asset.ext, "main": asset.main}
     if asset.type == "material":
         data["maps"] = asset.maps(texture_size)
+    elif asset.type == "image":
+        data["maps"] = {"color": asset.main}
     elif asset.type == "model":
         data["files"], data["sets"] = textures_for(asset)
     os.makedirs(paths.DROPS, exist_ok=True)

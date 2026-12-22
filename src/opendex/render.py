@@ -7,17 +7,17 @@ import json
 import os
 import time
 
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QImage
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 
-from . import blend, paths
+from . import archive, blend, paths
 from .library import textures_for
 from .naming import LABELS
 from .server import read_image
 
 SIZE = 320
-LOOK = "3"                      # raise when previews should be drawn again
+LOOK = "4"                      # raise when previews should be drawn again
 SHOWN = {"fbx", "obj", "gltf", "glb", "stl", "ply", "dae", "usd", "usda", "usdc", "usdz"}
 # Opening a file takes far more memory than its size on the drive.
 BIG = {"model": 100 << 20, "hdri": 120 << 20}       # no preview by itself over this
@@ -138,6 +138,13 @@ class _Picture(QRunnable):
                 return img, ""
         if a.type == "image" and a.ext not in ("exr",):
             img = read_image(a.main, SIZE)
+            return img, "" if not img.isNull() else "no"
+        if a.type == "zip":
+            data = archive.picture(a.main, a.shows) if a.shows else b""
+            img = QImage.fromData(data) if data else QImage()
+            if not img.isNull():
+                img = img.scaled(SIZE, SIZE, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
             return img, "" if not img.isNull() else "no"
         if a.type == "project":
             t = blend.thumbnail(a.main) if a.ext == "blend" else None

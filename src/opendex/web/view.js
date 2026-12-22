@@ -316,6 +316,15 @@ function build(spec, how) {
 
 // ---- small previews ------------------------------------------------------------------------
 
+// A model without a single visible triangle draws nothing at all.
+function isEmpty(from) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  g.drawImage(from, 0, 0, 64, 64);
+  return !g.getImageData(0, 0, 64, 64).data.some((v, i) => i % 4 === 3 && v);
+}
+
 window.thumb = async (id, spec, size) => {
   let made = null;
   try {
@@ -324,6 +333,7 @@ window.thumb = async (id, spec, size) => {
     renderer.setSize(size, size, false);
     renderer.setClearColor(0, 0);
     renderer.render(made.scene, made.camera);
+    if (spec.type === 'model' && isEmpty(canvas)) throw new Error('nothing to see');
     window.result = canvas.toDataURL('image/png');
     say('thumb', { id, ok: true, triangles: made.triangles || 0, textured: !!made.textured });
   } catch (e) {

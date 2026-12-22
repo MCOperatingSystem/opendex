@@ -138,6 +138,8 @@ class Look(QObject):
                 need = not METAL.isdisjoint(maps)       # its colour alone doesn't look like metal
         elif a.type == "image" and a.ext != "exr":
             return [a.main], False
+        elif a.type == "zip" and not a.shows:
+            return [], False
         path = cache_path(a)
         if os.path.exists(path):
             return out + [path], False          # seen flat and drawn, more is recognised
