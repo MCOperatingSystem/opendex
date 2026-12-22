@@ -84,7 +84,13 @@ jobs:
           ls -l out
       - name: Install it and open the window
         run: |
-          dnf -y install ./out/*.rpm mesa-libEGL mesa-dri-drivers
+          # a stuck Fedora mirror can hang dnf for hours: give each try 5 minutes, then try another
+          for i in 1 2 3 4; do
+            timeout 300 dnf -y --setopt=timeout=20 --setopt=retries=3 --setopt=minrate=200k \
+              --setopt=max_parallel_downloads=10 install ./out/*.rpm mesa-libEGL mesa-dri-drivers && break
+            echo "dnf didn't finish (try $i), trying again"
+          done
+          rpm -q opendex mesa-dri-drivers
           python3 tests/smoke.py /usr/lib/opendex
       - uses: actions/upload-artifact@v4
         with:
