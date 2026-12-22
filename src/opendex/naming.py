@@ -10,14 +10,18 @@ import re
 _WORDS = {
     "color": "color colour col basecolor basecolour albedo alb diffuse diff dif diffusecolor "
              "basemap albedotransparency basecoloropacity colormap diffusemap albedomap bc clr "
-             "albedom basecolormap",
+             "albedom basecolormap col1 col2 col3 col4 coll1 coll2 coll3",
     "normal": "normal nor norm nrm nrml nml normalgl norgl normalopengl normalogl normalmap "
               "nmap normals tangentnormal nrmgl normgl openglnormal localnormal",
     "normal_dx": "normaldx nordx normaldirectx normaldirect nrmdx normdx directxnormal",
     "roughness": "roughness rough rgh roughnessmap roughmap rghness rougness",
     "gloss": "gloss glossiness glossy glossmap smoothness smooth glossinessmap",
     "metallic": "metallic metalness metal met mtl metallicmap metalnessmap mtlness",
-    "specular": "specular spec reflection refl reflect specularmap reflectionmap specularlevel spc",
+    "specular": "specular spec reflection refl reflect specularmap reflectionmap specularlevel spc "
+                "specior speciorlevel specularior speculariorlevel",
+    "anisotropy": "anisotropy anisotropystrength anisotropylevel anisotropic anisotropicstrength aniso",
+    "aniso_rotation": "anisotropyrotation anisotropyangle anisotropicrotation anisotropydirection "
+                      "anisorotation anisoangle",
     "ao": "ao ambientocclusion occlusion occ ambient aomap mixedao aointernal",
     "height": "height displacement disp displace dis depth heightmap displacementmap hgt dsp",
     "bump": "bump bumpmap bmp",
@@ -34,6 +38,7 @@ _WORDS = {
     "rma": "rma roughnessmetallicao roughnessmetalnessao mrao",
     "metalrough": "metallicroughness metalroughness metalrough metalroughnessmap metalnessroughness",
     "ao_rough": "aoroughness aorough occlusionroughness",
+    "rough_ao": "roughao roughnessao",
     "maskmap": "maskmap mads",
     "metalsmooth": "metallicsmoothness metalsmoothness metallicsmooth",
 }
@@ -47,7 +52,9 @@ LABELS = {
     "ao": "Ambient occlusion", "height": "Height", "bump": "Bump", "opacity": "Opacity",
     "emission": "Emission", "translucency": "Translucency", "sheen": "Sheen", "cavity": "Cavity",
     "arm": "AO + Roughness + Metal", "rma": "Roughness + Metal + AO",
-    "metalrough": "Metal + Roughness", "ao_rough": "AO + Roughness", "maskmap": "Mask map",
+    "metalrough": "Metal + Roughness", "ao_rough": "AO + Roughness", "rough_ao": "Roughness + AO",
+    "anisotropy": "Anisotropy strength", "aniso_rotation": "Anisotropy rotation",
+    "maskmap": "Mask map",
     "metalsmooth": "Metal + Smoothness", "preview": "Preview", "model": "Model", "": "File",
 }
 # without one of these it isn't a material
@@ -225,6 +232,13 @@ def group_folder(folder_name, names, is_pano=None):
         else:
             leftovers += members
     materials = {a["_key"]: a for a in assets if a["type"] == "material"}
+    # wall_col_01.jpg, wall_col_02.jpg: the colours wall comes in
+    bare = {k for k, a in materials.items() if not any(f[1] == "color" for f in a["files"])}
+    for img in leftovers[:]:
+        key, _, number = img[3].key.rpartition("_")
+        if img[3].kind == "color" and number.isdigit() and len(number) < 3 and key in bare:
+            materials[key]["files"].append([img[0], "color", img[3].res])
+            leftovers.remove(img)
 
     for (key, ext), members in models.items():
         members.sort(key=lambda m: m[0])
