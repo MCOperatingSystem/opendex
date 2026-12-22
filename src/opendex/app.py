@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QChe
                              QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabBar, QToolButton, QTreeView,
                              QVBoxLayout, QWidget)
 
-from . import archive, batch, blender, online, paths, scan
+from . import archive, batch, blender, collect, online, paths, scan
 from .library import TYPES, Library, search
 from .look import files as look_files
 from .look.client import Look
@@ -817,11 +817,13 @@ class Window(QMainWindow):
         self.m_size.activated.connect(lambda: self.keep("many_size", self.m_size.currentData()))
         self.m_get = QPushButton(QIcon.fromTheme("download"), "")
         self.m_get.clicked.connect(self.download_many)
+        self.m_all = QPushButton("Archive mode…", toolTip="Download whole categories")
+        self.m_all.clicked.connect(self.archive_mode)
         self.m_text = QLabel(wordWrap=True)
         self.m_bar = QProgressBar()
         self.m_stop = QPushButton("Stop")
         self.m_stop.clicked.connect(lambda: self.many and self.many.set())
-        for w in (self.m_size, self.m_get, self.m_text, self.m_bar, self.m_stop):
+        for w in (self.m_size, self.m_get, self.m_all, self.m_text, self.m_bar, self.m_stop):
             lay.addWidget(w)
         for w in (self.m_text, self.m_bar, self.m_stop):
             w.hide()
@@ -1633,6 +1635,7 @@ class Window(QMainWindow):
         item = self.o_item = chosen[0] if len(chosen) == 1 else None
         for w in (self.m_size, self.m_get):
             w.setVisible(item is None and self.many is None and self.web.cards.rowCount() > 0)
+        self.m_all.setVisible(item is None and self.many is None and bool(self.items) and not self.loading)
         for w in (self.o_picture, self.o_info, self.o_page):
             w.setVisible(item is not None)
         for w in (self.o_size, self.o_get, self.o_bar, self.o_stop, self.o_open):
@@ -1729,7 +1732,20 @@ class Window(QMainWindow):
         self.web.grid.viewport().update()
 
     # many at once
-    def download_many(self, *a, items=None):
+    def archive_mode(self):
+        """Whole categories, into a folder of its own if wanted."""
+        saved = self.settings.get("archive")
+        saved = saved if isinstance(saved, dict) else {}
+        items = [i for part in self.items.values() for i in part]
+        folder = saved.get("folder")
+        d = collect.Dialog(self, items, self.have, {tuple(c) for c in saved.get("chosen", [])}, saved.get("limit", 2),
+                           folder if folder and os.path.isdir(folder) else self.target(),
+                           lambda f: f"{size_text(batch.room(f))} free")
+        if d.exec():
+            self.keep("archive", {"chosen": sorted(d.chosen()), "limit": d.size.currentData(), "folder": d.folder})
+            self.download_many(items=d.wanted(), root=d.folder, limit=d.size.currentData())
+
+    def download_many(self, *a, items=None, root=None, limit=None):
         """Adds up the sizes, asks, and downloads one after another."""
         if self.many:
             return
@@ -1738,9 +1754,13 @@ class Window(QMainWindow):
         if not new:
             self.bar.say("You already have all of these.")
             return
+        if root and root != self.target() and not os.path.isdir(root):
+            self.bar.say(f"{root} isn't there. Connect the drive it's on first.", "Try again",
+                         lambda: (self.bar.hide(), self.download_many(items=items, root=root, limit=limit)))
+            return
         stop = self.many = threading.Event()
-        limit = self.m_size.currentData()
-        self.many_show("Adding up the sizes…", 0, len(new))
+        root, limit = root or self.target(), limit or self.m_size.currentData()
+        self.many_show("Adding up the sizes…", 0, 1)
 
         def done(result, error):
             self.many_end()
@@ -1749,19 +1769,21 @@ class Window(QMainWindow):
                     self.bar.say(online.explain(error))
                 return
             plan, bad = result
-            if plan and self.ask_many(plan, len(items) - len(new)):
-                self.fetch_many(plan)
-        work = Work(self, lambda: batch.sizes(new, limit, self.o_cache, lambda n: work.step.emit(n), stop.is_set),
+            if not plan:
+                self.bar.say("The website has nothing to download for these.")
+            elif self.ask_many(plan, len(items) - len(new), root):
+                self.fetch_many(plan, root, limit)
+        work = Work(self, lambda: batch.sizes(new, limit, self.o_cache, lambda *n: work.step.emit(n), stop.is_set),
                     done, lambda n: self.many is stop and self.many_show(
-                        f"Adding up the sizes… {n:,} of {len(new):,}", n, len(new)))
+                        f"Adding up the sizes… {n[0]:,} of {n[1]:,}", *n))
 
-    def ask_many(self, plan, had):
-        size, free, root = batch.total(plan), batch.room(self.target()), self.target()
-        n = len(plan)
-        what = f"{n:,} asset{'' if n == 1 else 's'}, {size_text(size)}"
+    def ask_many(self, plan, had, root):
+        size, free, n = batch.total(plan), batch.room(root), len(plan)
+        what = f"{n:,} asset{'' if n == 1 else 's'}, {'about ' if batch.guessed(plan) else ''}{size_text(size)}"
         if size > free:
             QMessageBox.information(self, "OpenDex", f"That's {what}, and there's only room for "
-                                    f"{size_text(free)} in {root}.\n\nPick a smaller size or fewer assets.")
+                                    f"{size_text(free)} in {root}.\n\nPick a smaller size, fewer assets or, "
+                                    "in archive mode, a folder on another drive.")
             return False
         box = QMessageBox(QMessageBox.Icon.Question, "OpenDex", f"Download {what}?", parent=self)
         box.setInformativeText(f"They go into {root}, where {size_text(free)} is free." + (
@@ -1772,23 +1794,24 @@ class Window(QMainWindow):
         box.exec()
         return box.clickedButton() is yes
 
-    def fetch_many(self, plan):
+    def fetch_many(self, plan, root, limit):
         stop = self.many = threading.Event()
-        root, size, n = self.target(), batch.total(plan), len(plan)
-        begun, said, fresh = time.monotonic(), {"at": 0, "scan": time.monotonic()}, {}
+        size, n, about = batch.total(plan), len(plan), "about " if batch.guessed(plan) else ""
+        begun, said, fresh = time.monotonic(), {"at": 0, "scan": time.monotonic(), "wait": 20}, {}
         self.keep("downloads_left", [i.id for i, _ in plan])
+        self.keep("downloads_to", [root, limit])
 
         def step(p):
             if isinstance(p[0], str):           # an asset is there
                 fresh[p[0]] = p[1]
-                if time.monotonic() - said["scan"] > 20:
-                    said["scan"] = time.monotonic()
+                if time.monotonic() - said["scan"] > said["wait"]:
+                    said["scan"], said["wait"] = time.monotonic(), min(600, said["wait"] * 1.5)
                     self.note_many(fresh, root)
                 return
             if self.many is not stop:
                 return
             at, done = p
-            text = f"Downloading {min(at + 1, n):,} of {n:,}  ·  {size_text(done)} of {size_text(size)}"
+            text = f"Downloading {min(at + 1, n):,} of {n:,}  ·  {size_text(done)} of {about}{size_text(size)}"
             gone = time.monotonic() - begun
             if gone > 10 and done:
                 text += f"  ·  {batch.time_text(gone * (size - done) / done)} left"
@@ -1815,9 +1838,9 @@ class Window(QMainWindow):
                     f" and {len(failed) - 3:,} more." if len(failed) > 3 else ".")
             again = left or failed
             self.bar.say(text, "Go on" if left else "Try again" if failed else "",
-                         lambda: (self.bar.hide(), self.download_many(items=again)),
+                         lambda: (self.bar.hide(), self.download_many(items=again, root=root, limit=limit)),
                          lambda: self.keep("downloads_left", []))
-        work = Work(self, lambda: batch.run(plan, root, progress, lambda i, f: work.step.emit((i.id, f)),
+        work = Work(self, lambda: batch.run(plan, root, limit, self.o_cache, progress, lambda i, f: work.step.emit((i.id, f)),
                                             stop.is_set), done, step)
         step((0, 0))
 
@@ -1853,9 +1876,11 @@ class Window(QMainWindow):
         self.many_left = None                   # once
         wanted = set(map(str, ids))
         items = [i for part in self.items.values() for i in part if i.id in wanted and not self.have(i)]
+        to = self.settings.get("downloads_to")
+        root, limit = to if isinstance(to, list) and len(to) == 2 else (None, None)
         if items:
             self.bar.say(f"{len(items):,} downloads are left from last time.", "Go on",
-                         lambda: (self.bar.hide(), self.download_many(items=items)),
+                         lambda: (self.bar.hide(), self.download_many(items=items, root=root, limit=limit)),
                          lambda: self.keep("downloads_left", []))
 
     def stop_download(self):
