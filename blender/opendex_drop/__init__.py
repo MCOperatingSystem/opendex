@@ -5,8 +5,11 @@ under the mouse, a model is placed under the mouse with its textures, an HDRI li
 OpenDex drops one small .opendex file that says which asset it is and where its files are."""
 import json
 import os
+import time
 
 import bpy
+import gpu
+from gpu_extras.batch import batch_for_shader
 from bpy_extras import view3d_utils
 from mathutils import Vector
 
@@ -168,13 +171,31 @@ def fill_material(mat, maps, uvs=True):
     return mat
 
 
+def can_have(obj):
+    return obj is not None and hasattr(obj.data, "materials") and not obj.library and not obj.data.library
+
+
+def show_materials(context):
+    """Solid view doesn't show textures, so the first one turns on Material Preview.
+    Whoever goes back to Solid after that keeps it."""
+    shading = getattr(context.space_data, "shading", None)
+    if shading and shading.type in {"SOLID", "WIREFRAME"} and not show_materials.done:
+        shading.type = "MATERIAL"
+    show_materials.done = True
+
+
+show_materials.done = False
+
+
 def apply_material(data, obj, slot):
     has_uvs = bool(getattr(obj.data, "uv_layers", None))
     name = data["name"] if has_uvs else data["name"] + " (no UVs)"
-    mat = bpy.data.materials.get(name)
-    if mat is None or mat.get("opendex") != data["main"]:
+    made_of = json.dumps(data["maps"], sort_keys=True)
+    mat = next((m for m in bpy.data.materials if m.get("opendex") == made_of
+                and m.name.startswith(name) and not m.library), None)
+    if mat is None:
         mat = fill_material(bpy.data.materials.new(name), data["maps"], has_uvs)
-        mat["opendex"] = data["main"]
+        mat["opendex"] = made_of
     if not obj.material_slots:
         obj.data.materials.append(mat)
     else:
@@ -319,6 +340,13 @@ def under_mouse(context, xy):
     return None, 0, Vector((0, 0, 0))
 
 
+def _box(obj):
+    """The lines of a box around an object."""
+    c = [obj.matrix_world @ Vector(v) for v in obj.bound_box]
+    return [c[i] for pair in ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+                              (0, 4), (1, 5), (2, 6), (3, 7)) for i in pair]
+
+
 class OPENDEX_OT_drop(bpy.types.Operator):
     bl_idname = "opendex.drop"
     bl_label = "Add from OpenDex"
@@ -328,9 +356,72 @@ class OPENDEX_OT_drop(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.target = (None, 0, None)
-        if context.region_data and context.area.type == "VIEW_3D":
+        here = context.region_data and context.area.type == "VIEW_3D"
+        if here:
             self.target = under_mouse(context, (event.mouse_region_x, event.mouse_region_y))
+            try:
+                with open(self.filepath, encoding="utf-8") as f:
+                    kind = json.load(f)["type"]
+            except (OSError, ValueError, KeyError):
+                kind = ""                       # execute says what's wrong
+            if kind == "material" and not can_have(self.target[0]):
+                return self.ask(context)
         return self.execute(context)
+
+    # A texture that wasn't dropped on an object: the next click says which one
+    def ask(self, context):
+        self.over = None
+        self.area, self.region = context.area, context.region
+        self.lines = bpy.types.SpaceView3D.draw_handler_add(self.outline, (), "WINDOW", "POST_VIEW")
+        context.window.cursor_modal_set("EYEDROPPER")
+        self.area.header_text_set("Click the object that gets this texture.  Esc cancels.")
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def outline(self):
+        try:
+            if self.over is None or bpy.context.region != self.region:
+                return
+            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+            shader.bind()
+            shader.uniform_float("color", (1.0, 0.45, 0.1, 1.0))
+            batch_for_shader(shader, "LINES", {"pos": _box(self.over)}).draw(shader)
+        except ReferenceError:
+            pass
+
+    def stop(self, context):
+        bpy.types.SpaceView3D.draw_handler_remove(self.lines, "WINDOW")
+        context.window.cursor_modal_restore()
+        self.area.header_text_set(None)
+        self.area.tag_redraw()
+
+    def cancel(self, context):
+        self.stop(context)
+
+    def modal(self, context, event):
+        if event.type in {"ESC", "RIGHTMOUSE"}:
+            self.stop(context)
+            return {"CANCELLED"}
+        x, y = event.mouse_x - self.region.x, event.mouse_y - self.region.y
+        inside = 0 <= x < self.region.width and 0 <= y < self.region.height
+        if event.type == "MOUSEMOVE" or (event.type == "LEFTMOUSE" and event.value == "PRESS"):
+            found = (None, 0, None)
+            if inside:
+                with context.temp_override(area=self.area, region=self.region):
+                    found = under_mouse(bpy.context, (x, y))
+            over = found[0] if can_have(found[0]) else None
+            if over != self.over:
+                self.over = over
+                self.area.tag_redraw()
+            if event.type == "LEFTMOUSE":
+                if over is None:
+                    return {"RUNNING_MODAL"} if inside else {"PASS_THROUGH"}
+                self.stop(context)
+                self.target = found
+                with context.temp_override(area=self.area, region=self.region):
+                    return self.execute(bpy.context)
+            return {"RUNNING_MODAL"}
+        return {"PASS_THROUGH"}                 # turning and zooming the view still work
 
     def execute(self, context):
         obj, slot, point = getattr(self, "target", (None, 0, None))
@@ -339,14 +430,17 @@ class OPENDEX_OT_drop(bpy.types.Operator):
                 data = json.load(f)
             if context.mode != "OBJECT" and data["type"] in ("model", "project"):
                 bpy.ops.object.mode_set(mode="OBJECT")
-            if data["type"] == "material":
-                if obj is None or not hasattr(obj.data, "materials"):
+            if data["type"] == "image" and not can_have(obj):
+                if context.mode != "OBJECT":
+                    bpy.ops.object.mode_set(mode="OBJECT")
+                bpy.ops.object.empty_image_add(filepath=data["main"], location=point or (0, 0, 0),
+                                               align="VIEW")
+            elif data["type"] in ("material", "image"):
+                if not can_have(obj):
                     self.report({"WARNING"}, "Drop the texture on an object")
                     return {"CANCELLED"}
-                if obj.library or obj.data.library:
-                    self.report({"WARNING"}, "That object is linked from another file")
-                    return {"CANCELLED"}
                 apply_material(data, obj, slot)
+                show_materials(context)
             elif data["type"] == "hdri":
                 add_hdri(context, data)
             else:
@@ -372,11 +466,42 @@ class OPENDEX_FH_drop(bpy.types.FileHandler):
 CLASSES = (OPENDEX_OT_drop, OPENDEX_FH_drop)
 
 
+FIRST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "first.opendex")
+
+
+def add_first():
+    """The first drag installs this add-on. This goes on with what was dragged."""
+    try:
+        with open(FIRST, encoding="utf-8") as f:
+            data = json.load(f)
+        os.remove(FIRST)
+        note = data["note"]
+        fresh = time.time() - data["time"] < 1800 and os.path.exists(note)
+    except (OSError, ValueError, KeyError):
+        return None
+    if not fresh:
+        return None
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            region = next(r for r in area.regions if r.type == "WINDOW")
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                # A texture asks which object it's for, the rest goes where the 3D cursor is
+                bpy.ops.opendex.drop("INVOKE_DEFAULT" if data["ask"] else "EXEC_DEFAULT", filepath=note)
+            return None
+    return None
+
+
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    if os.path.exists(FIRST) and not bpy.app.background:
+        bpy.app.timers.register(add_first, first_interval=0.3)
 
 
 def unregister():
+    if bpy.app.timers.is_registered(add_first):
+        bpy.app.timers.unregister(add_first)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

@@ -106,6 +106,8 @@ class Library:
             if path not in folders:
                 folders[path] = assets
                 kids.setdefault(os.path.dirname(path), []).append(path)
+        shared = {up: [d for d in below if os.path.basename(d).lower() in TEX_DIRS]
+                  for up, below in kids.items()}
         for a in self._all:
             a.part, a.parts = False, ()
         for a in self._all:
@@ -113,7 +115,7 @@ class Library:
                 continue
             up = os.path.dirname(a.dir)
             near = [a.dir] + kids.get(a.dir, []) + [k for d in kids.get(a.dir, []) for k in kids.get(d, [])]
-            near += [d for d in kids.get(up, []) if os.path.basename(d).lower() in TEX_DIRS]
+            near += shared.get(up, [])
             uses = set(a.uses)
             a.parts = [b for d in near for b in folders.get(d, ()) if b.type in ("material", "image")
                        and any(f[0].lower() in uses for f in b.files)]

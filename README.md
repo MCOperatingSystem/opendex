@@ -8,7 +8,7 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
   and drives as you like.
 - **Texture maps become one asset.** It knows how the common sites name their files
   (`wood_nor_gl_2k.png`, `Wood_1K-JPG_NormalGL.jpg`, `Normal_Wood.tif`, `T_Wood_N.tga`).
-- **A model's textures stay with the model** instead of filling the grid as assets of their own.
+- **A model's textures stay with the model** instead of filling the grid as assets of their own. "Textures of models" under the folders lists them too.
 - **Zipped downloads** are listed with a picture of what's inside. Space unpacks one into a folder beside it.
 - **Previews** of materials, models (FBX, OBJ, glTF, STL, PLY, DAE, USD), HDRIs and .blend files.
   A model whose texture paths are broken gets the textures lying near it.
@@ -21,7 +21,7 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 - **Space** opens an asset big: turn it around, see a texture tiled, look at each map.
 - **Drag into Blender** (4.2 or newer): a texture becomes a finished material on the object under
   the mouse, a model lands where you drop it with its textures, an HDRI lights the scene.
-  Click *Set up Blender* once.
+  The first drag asks to install the add-on in Blender, then goes on. Nothing needs a restart.
 - **Drag into anything else** as normal files.
 - **Free online** tab: Poly Haven and ambientCG, all CC0.
 
