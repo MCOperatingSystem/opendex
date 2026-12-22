@@ -74,25 +74,28 @@ def busy():
 
 
 def read():
-    """Each line on stdin: [key, type, picture]. Works a third of the time at the lowest priority."""
+    """Each line on stdin: [key, type, [picture, ...]]. Works a third of the time at the lowest priority."""
     from ..scan import step_aside
     step_aside()
     db, labels, eyes = open_seen(), Labels(), None
     for line in sys.stdin:
-        key, type_, path = json.loads(line)
+        key, type_, pictures = json.loads(line)
         while why := "battery" if on_battery() else "busy" if busy() else "":
             say(wait=why)
             time.sleep(10)
         began = time.monotonic()
         eyes = eyes or model.Eyes(files.MODEL)
-        found, blob = [], b""
-        try:
-            rgb = model.square(path)
-        except Exception as e:                  # one bad picture must not end the rest
-            print(f"{path}: {e}", file=sys.stderr)
-            rgb = None
-        if rgb:
-            v = eyes.see(rgb)
+        found, blob, seen = [], b"", []
+        for path in pictures:
+            try:
+                rgb = model.square(path)
+            except Exception as e:              # one bad picture must not end the rest
+                print(f"{path}: {e}", file=sys.stderr)
+                continue
+            if rgb:
+                seen.append(eyes.see(rgb))
+        if seen:
+            v = model.unit(np.sum(seen, 0))
             found, blob = labels.of(v, type_), model.pack(v).tobytes()
         db.execute("INSERT OR REPLACE INTO seen(key, model, v, labels) VALUES(?,?,?,?)",
                    (key, files.LIST["release"], blob, "\n".join(found)))
@@ -157,8 +160,12 @@ class Finder:
         web = self.web.scores(q)
         # What fits stands out from all kinds of assets. The thousands of free ones are the measure:
         # nearly halfway from an ordinary one to the best one (finds two thirds of what's right).
-        bar = float(web.mean() + 0.45 * (web.max() - web.mean())) if "text" in m else -1
-        return {"mine": self.mine.best(self.mine.scores(q), bar), "web": self.web.best(web, bar)}
+        if "text" not in m:
+            return {"mine": self.mine.best(self.mine.scores(q), -1), "web": self.web.best(web, -1)}
+        middle, reach = float(web.mean()), float(web.max() - web.mean())
+        mine = self.mine.scores(q)
+        return {"mine": self.mine.best(mine, middle + 0.45 * reach) or self.mine.best(mine, middle + 0.3 * reach)[:12],
+                "web": self.web.best(web, middle + 0.45 * reach)}
 
 
 def find():

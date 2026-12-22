@@ -3,8 +3,12 @@
 (Apache 2.0) made four times smaller. Runs on one processor core of this computer."""
 import os
 
-import numpy as np
-import onnxruntime
+# onnxruntime reports its use to Microsoft unless this is set before it loads
+# (its own disable_telemetry_events() comes too late: tested with 1.32)
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+import numpy as np  # noqa: E402
+import onnxruntime  # noqa: E402
 
 SIDE = 256
 SIZE = 768

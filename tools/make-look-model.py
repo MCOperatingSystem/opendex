@@ -18,11 +18,12 @@ import sys
 import tempfile
 import unicodedata
 
-import numpy as np
-import onnx
-from onnx import TensorProto as T
-from onnx import helper as h
-from onnx import numpy_helper
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"      # before onnxruntime loads
+import numpy as np  # noqa: E402
+import onnx  # noqa: E402
+from onnx import TensorProto as T  # noqa: E402
+from onnx import helper as h  # noqa: E402
+from onnx import numpy_helper  # noqa: E402
 
 
 class Graph:

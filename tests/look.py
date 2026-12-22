@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.join(here, "..", "src"))
 model = os.path.abspath(sys.argv[1])
 given = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ""
 home = os.environ["HOME"] = tempfile.mkdtemp()
-for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+# without the last ones onnxruntime would keep quiet by itself, and hide that it reports home elsewhere
+for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CI", "GITHUB_ACTIONS"):
     os.environ.pop(v, None)
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = ("--no-sandbox --enable-unsafe-swiftshader --ignore-gpu-blocklist "
                                             "--disable-gpu-compositing")
@@ -101,6 +102,7 @@ until("the error", lambda: "can't be read" in w.bar.text.text(), 60)
 w.end_like()
 w.drop_look()
 assert not os.path.exists(files.HOME) and not w.look.on
+assert not os.path.exists(os.path.join(home, ".cache", "Microsoft")), "onnxruntime reports to Microsoft"
 w.close()
 print("look ok")
 sys.stdout.flush()

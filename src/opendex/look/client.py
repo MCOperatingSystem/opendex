@@ -14,6 +14,7 @@ from ..render import BIG, SHOWN, cache_path, smallest
 from . import files
 
 LIMIT = 1024                    # the smallest texture size is plenty
+METAL = {"metallic", "arm", "rma", "metalrough", "maskmap", "metalsmooth"}
 
 
 class Look(QObject):
@@ -28,6 +29,7 @@ class Look(QObject):
         self.labels = {}                        # key -> "brick, red, wall"; "" when none fit
         self.todo = collections.deque()
         self.now = None                         # the asset being read
+        self.tried = ""                         # don't ask for this one's preview again
         self.drawn = None                       # the asset that needs its preview first
         self.reader = self.finder = None
         self.read_buffer = self.find_buffer = b""
@@ -112,49 +114,52 @@ class Look(QObject):
             return
         while self.todo:
             a = self.todo.popleft()
-            path = self.picture(a)
-            if path == "draw":
+            pictures, draw = self.pictures(a)
+            if draw:
                 self.drawn = a
                 self.previews.also(a)
                 return
-            if path:
-                self.send(a, path)
+            if pictures:
+                self.send(a, pictures)
                 return
         if self.reader:
             self.rest.start()
             self.labelled.emit()
 
-    def picture(self, a):
-        """The picture that shows an asset best, "draw" if it must be made, None if there's none."""
+    def pictures(self, a):
+        """The pictures that show an asset best, and if its preview must be made first."""
+        out, need = [], True
         if a.type == "material":
-            colour = a.maps(LIMIT).get("color")
-            if colour and not colour.lower().endswith(".exr"):
-                return colour
-        if a.type == "image" and a.ext != "exr":
-            return a.main
+            maps = a.maps(LIMIT)
+            if maps.get("color", ".exr").lower().endswith(".exr"):
+                maps.pop("color", None)
+            else:
+                out = [maps["color"]]
+                need = not METAL.isdisjoint(maps)       # its colour alone doesn't look like metal
+        elif a.type == "image" and a.ext != "exr":
+            return [a.main], False
         path = cache_path(a)
         if os.path.exists(path):
-            return path
-        if os.path.exists(path + ".no") or not os.path.exists(a.main) or self.previews.broken or \
-                a.type == "model" and a.ext not in SHOWN and not a.preview or \
+            return out + [path], False          # seen flat and drawn, more is recognised
+        if not need or a.id == self.tried or os.path.exists(path + ".no") or not os.path.exists(a.main) or \
+                self.previews.broken or a.type == "model" and a.ext not in SHOWN and not a.preview or \
                 smallest(a) > BIG.get(a.type, 1 << 60):
-            return None
-        return "draw"
+            return out, False
+        return out, True
 
     def previewed(self, id_, img):
         if self.drawn and self.drawn.id == id_:
-            a, self.drawn = self.drawn, None
-            if self.on and not img.isNull() and os.path.exists(cache_path(a)) and not self.paused:
-                self.send(a, cache_path(a))
-            else:
-                self.next()
+            self.tried = id_
+            self.todo.appendleft(self.drawn)
+            self.drawn = None
+            self.next()
 
-    def send(self, a, path):
+    def send(self, a, pictures):
         self.rest.stop()
         if not self.reader:
             self.reader, self.read_buffer = self.run("read", self.heard, self.reader_ended), b""
         self.now = a
-        self.reader.write(json.dumps([self.key(a), a.type, path]).encode() + b"\n")
+        self.reader.write(json.dumps([self.key(a), a.type, pictures]).encode() + b"\n")
 
     def heard(self):
         self.read_buffer += bytes(self.reader.readAllStandardOutput())
@@ -226,6 +231,7 @@ class Look(QObject):
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONPATH", os.path.dirname(paths.WEB.rsplit("/", 1)[0]))
         env.insert("PYTHONIOENCODING", "utf-8")
+        env.insert("ORT_DISABLE_TELEMETRY", "1")
         env.insert("OPENBLAS_NUM_THREADS", "1")
         p.setProcessEnvironment(env)
         p.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedErrorChannel)
