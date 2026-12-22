@@ -55,6 +55,8 @@ _CORE = {"color", "normal", "normal_dx", "roughness", "gloss", "arm", "rma", "me
 
 IMAGES = {"jpg", "jpeg", "png", "tif", "tiff", "tga", "bmp", "webp", "exr", "psd", "gif", "dds",
           "avif", "jxl"}
+# folders that hold the textures of the models beside them
+TEX_DIRS = ("textures", "texture", "tex", "maps", "materials", "images")
 MODELS = {"fbx", "obj", "gltf", "glb", "stl", "ply", "dae", "usd", "usda", "usdc", "usdz", "abc",
           "3ds"}
 PROJECTS = {"blend", "max", "c4d", "ma", "mb", "skp", "ztl", "zpr", "spp", "sbsar", "sbs", "hip",

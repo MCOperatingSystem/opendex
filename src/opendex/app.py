@@ -14,6 +14,7 @@ from PyQt6.QtCore import (QAbstractListModel, QEvent, QFileSystemWatcher, QItemS
 from PyQt6.QtGui import (QColor, QDesktopServices, QDrag, QFont, QIcon, QImage, QKeySequence,
                          QPainter, QPalette, QPixmap, QShortcut, QStandardItem,
                          QStandardItemModel)
+from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame,
                              QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
@@ -21,7 +22,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCom
                              QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QTreeView,
                              QVBoxLayout, QWidget)
 
-from . import blender, online, paths, scan
+from . import archive, blender, online, paths, scan
 from .library import TYPES, Library, search
 from .look import files as look_files
 from .look.client import Look
@@ -195,6 +196,7 @@ class Grid(QListView):
     seen = pyqtSignal()
     look = pyqtSignal()
     zoomed = pyqtSignal(int)
+    typed = pyqtSignal(str)                     # goes to the search box
 
     def __init__(self, model):
         super().__init__()
@@ -236,10 +238,11 @@ class Grid(QListView):
         if e.key() == Qt.Key.Key_Space and not e.modifiers():
             self.look.emit()
             return
+        if e.text().isprintable() and e.text().strip() and not e.modifiers() & (
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+            self.typed.emit(e.text())
+            return
         super().keyPressEvent(e)
-
-    def keyboardSearch(self, text):
-        pass                                    # typing goes to the search box
 
     def wheelEvent(self, e):
         if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -465,6 +468,7 @@ class Browser(QWidget):
         row = QHBoxLayout()
         self.search.setMinimumWidth(150)
         row.addWidget(self.search, 1)
+        self.grid.typed.connect(lambda t: (self.search.setFocus(), self.search.insert(t)))
         self.photo = QToolButton(icon=QIcon.fromTheme("camera-photo"), toolTip="Search with a picture")
         if self.photo.icon().isNull():
             self.photo.setText("Picture…")
@@ -535,6 +539,7 @@ class Window(QMainWindow):
         self.look.answered.connect(self.look_answer)
         self.look.status.connect(lambda: self.progress(self.previews.waiting()))
         self.look_id, self.looks = 0, {}        # {"text" or "like": ..., "mine": {}, "web": {}}
+        self.unpacking = None
         self.getting = None                     # the download, while there is one
         self.look_soon = QTimer(self, singleShot=True, interval=350)
         self.look_soon.timeout.connect(self.ask_look)
@@ -559,6 +564,7 @@ class Window(QMainWindow):
         lay.addWidget(self.pages, 1)
         self.setCentralWidget(middle)
         self.status = QLabel()
+        self.status.linkActivated.connect(self.toggle_parts)
         self.statusBar().addWidget(self.status, 1)
         self.blender_button = QPushButton("Set up Blender", flat=True)
         self.blender_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -568,6 +574,10 @@ class Window(QMainWindow):
         self.look_button.clicked.connect(self.look_menu)
         self.statusBar().addPermanentWidget(self.look_button)
         self.statusBar().addPermanentWidget(self.blender_button)
+        # The 3D view needs a window that's drawn with OpenGL. Without this Qt makes a new window when
+        # the view opens for the first time: it blinks, jumps, and the keyboard goes elsewhere.
+        self.gl = QOpenGLWidget(middle)
+        self.gl.hide()
         self.viewer = Viewer(self.server, middle)
         self.viewer.move.connect(self.step)
         self.viewer.closed.connect(self.viewer_closed)
@@ -679,7 +689,10 @@ class Window(QMainWindow):
         right = QWidget()
         lay = QVBoxLayout(right)
         lay.setContentsMargins(0, 0, 0, 0)
-        for w in (self.d_picture, self.d_name, self.d_info, self.d_labels, self.d_size, self.d_show, self.d_files, self.d_hint):
+        self.d_unpack = QPushButton(QIcon.fromTheme("archive-extract"), "Unpack it")
+        self.d_unpack.setToolTip("Into a folder beside it. The zip stays.")
+        self.d_unpack.clicked.connect(lambda: self.d_asset and self.unpack(self.d_asset))
+        for w in (self.d_picture, self.d_name, self.d_info, self.d_labels, self.d_unpack, self.d_size, self.d_show, self.d_files, self.d_hint):
             lay.addWidget(w, 1 if w is self.d_files else 0)
         self.d_asset = None
 
@@ -791,6 +804,9 @@ class Window(QMainWindow):
             parts.append(f"making previews, {left:,} left")
         if self.look.text():
             parts.append(self.look.text())
+        if self.lib.hidden and not self.local.search.text().strip():
+            parts.append(f"{self.lib.hidden:,} textures are listed with their models "
+                         f"(<a href='x'>{'only there' if self.lib.parts_too else 'show them all'}</a>)")
         self.status.setText("  ·  ".join(parts))
 
     # -- folders
@@ -967,7 +983,8 @@ class Window(QMainWindow):
             it.setData(path, FOLDER)
             it.setToolTip(path)
             return it
-        top = QStandardItem(QIcon.fromTheme("folder-stash", icon), f"All assets  ({len(self.lib.all()):,})")
+        n = len(self.lib.listed(""))
+        top = QStandardItem(QIcon.fromTheme("folder-stash", icon), f"All assets  ({n:,})")
         top.setData("", FOLDER)
         self.tree_model.appendRow(top)
         items = {"": top}
@@ -1019,12 +1036,12 @@ class Window(QMainWindow):
         looks = self.looks
         if "like" in looks:                     # only what looks like a picture, the closest first
             fits = looks["mine"]
-            items = [a for a in search(self.lib.under(self.folder), "", b.type, b.ext.currentData())
+            items = [a for a in search(self.lib.listed(self.folder), "", b.type, b.ext.currentData())
                      if self.look.key(a) in fits]
             items = sorted(items, key=lambda a: -fits[a.key])[:100]
             text = looks["like"]
         else:
-            items = search(self.lib.under(self.folder), text, b.type, b.ext.currentData(), b.sort.currentData(),
+            items = search(self.lib.listed(self.folder, bool(text.strip())), text, b.type, b.ext.currentData(), b.sort.currentData(),
                            labels=self.look.labels_of if self.look.on else None,
                            looks=looks.get("mine") if looks.get("text") == text.strip() else None)
         if text.strip() or b.type or b.ext.currentData():
@@ -1066,6 +1083,7 @@ class Window(QMainWindow):
         for w in (self.d_picture, self.d_info, self.d_show, self.d_files, self.d_hint):
             w.setVisible(a is not None)
         self.d_size.hide()
+        self.d_unpack.hide()
         self.details_labels()
         self.d_files.clear()
         if not a:
@@ -1076,15 +1094,16 @@ class Window(QMainWindow):
         self.details_picture()
         total = 0
         sizes = set()
-        for f in a.files:
-            path = os.path.join(a.dir, f[0])
+        self.d_unpack.setVisible(a.type == "zip")
+        for of, f in [(a, f) for f in a.files] + [(b, f) for b in a.parts for f in b.files][:200]:
+            path = os.path.join(of.dir, f[0])
             try:
                 total += os.path.getsize(path)
             except OSError:
                 pass
             sizes.add(f[2])
             it = QListWidgetItem(QIcon.fromTheme("image-x-generic" if f[1] not in ("", "model") else "document-open"),
-                                 f"{f[0]}\n{a.file_label(f)}")
+                                 f"{f[0]}\n{of.file_label(f)}")
             it.setData(FOLDER, path)
             it.setToolTip(path)
             self.d_files.addItem(it)
@@ -1097,18 +1116,48 @@ class Window(QMainWindow):
             self.d_size.addItem("Drag out the biggest size", 0)
             self.d_size.setCurrentIndex(max(0, self.d_size.findData(self.settings.get("texture_size", 2048))))
             self.d_size.show()
-        if a.type in ("material", "image"):
+        if a.type in ("material", "image") or a.parts:
             self.small_icons(a)
+
+    def toggle_parts(self, *a):
+        self.lib.parts_too = not self.lib.parts_too
+        self.library_changed()
+
+    def unpack(self, a):
+        """Zipped downloads: into a folder beside the zip, then shown."""
+        if self.unpacking:
+            return
+        stop = self.unpacking = threading.Event()
+        said = {"at": 0}
+
+        def progress(done, total):
+            if time.monotonic() - said["at"] > 0.2:
+                said["at"] = time.monotonic()
+                work.step.emit(100 * done // max(1, total))
+
+        def done(folder, error):
+            self.unpacking = None
+            if error:
+                self.bar.say(f"{a.name} couldn't be unpacked. {online.explain(error)}")
+                return
+            self.bar.hide()
+            if folder:
+                self.start_scan([a.root])
+        self.bar.say(f"Unpacking {a.name}…", "Cancel", stop.set)
+        work = Work(self, lambda: archive.unpack(a.main, progress, stop.is_set), done,
+                    lambda p: self.unpacking is stop and self.bar.say(f"Unpacking {a.name}: {p}%", "Cancel", stop.set))
 
     def small_icons(self, a):
         def load():
             time.sleep(0.25)                    # not for every asset passed with the arrow keys
             out = []
-            for i, f in enumerate(a.files[:40]):
+            every = [(a, f) for f in a.files] + [(b, f) for b in a.parts for f in b.files]
+            for i, (of, f) in enumerate(every[:40]):
                 if a is not self.d_asset:
                     break
-                if not f[0].lower().endswith(".exr"):
-                    out.append((i, tiny(os.path.join(a.dir, f[0]))))
+                low = f[0].lower()
+                if os.path.splitext(low)[1] in QT_IMAGES:
+                    out.append((i, tiny(os.path.join(of.dir, f[0]))))
             return out
 
         def show(result, error):
@@ -1125,7 +1174,8 @@ class Window(QMainWindow):
         a = items[0]
         m = QMenu(self)
         if len(items) == 1:
-            m.addAction(QIcon.fromTheme("view-preview"), "Look at it  (Space)", self.open_viewer)
+            m.addAction(QIcon.fromTheme("view-preview"), "Unpack it  (Space)" if a.type == "zip" else
+                        "Look at it  (Space)", self.open_viewer)
             m.addAction(QIcon.fromTheme("edit-find"), "Find ones that look like this", lambda: self.find_like(a))
             m.addAction(QIcon.fromTheme("document-open"), "Open with its program",
                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(a.main)))
@@ -1156,6 +1206,10 @@ class Window(QMainWindow):
             self.refresh()
             return
         pic = self.local.cards.pictures.get(items[0].id)
+        if items[0].type == "zip" and blender.running():
+            self.bar.say("It's still zipped. Unpack it first, then drag it into Blender.", "Unpack it",
+                         lambda: self.unpack(items[0]))
+            return
         if blender.running():
             if blender.installed():
                 if len(items) == 1 and blender.takes(items[0]):
@@ -1326,7 +1380,9 @@ class Window(QMainWindow):
         chosen = self.local.grid.chosen()
         ix = self.local.grid.currentIndex()
         a = ix.data(Qt.ItemDataRole.UserRole) if ix.isValid() else chosen[0] if chosen else None
-        if a:
+        if a and a.type == "zip":
+            self.unpack(a)
+        elif a:
             self.previews.pause(True)
             self.viewer.show_asset(a)
 
@@ -1338,8 +1394,12 @@ class Window(QMainWindow):
         row = self.local.grid.currentIndex().row() + d
         if 0 <= row < self.local.cards.rowCount():
             ix = self.local.cards.index(row)
+            a = ix.data(Qt.ItemDataRole.UserRole)
             self.local.grid.setCurrentIndex(ix)
-            self.viewer.show_asset(ix.data(Qt.ItemDataRole.UserRole))
+            if a.type == "zip":
+                self.viewer.close_it()
+            else:
+                self.viewer.show_asset(a)
 
     # -- Blender
     def check_blender(self):
@@ -1594,8 +1654,9 @@ class Window(QMainWindow):
             self.scanner.finished.disconnect()
             self.scanner.kill()
             self.scanner.waitForFinished(2000)
-        if self.getting:
-            self.getting.set()
+        for stop in (self.getting, self.unpacking):
+            if stop:
+                stop.set()
         self.look.close()
         self.previews.pause(True)
         super().closeEvent(e)

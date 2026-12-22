@@ -3,23 +3,27 @@
 import json
 import os
 
-from .naming import LABELS, pick_maps, split_name, stem_ext
+from .naming import LABELS, TEX_DIRS, pick_maps, split_name, stem_ext
 
 TYPES = [("material", "Texture"), ("model", "Model"), ("hdri", "HDRI"), ("project", "Project"),
-         ("image", "Image")]
+         ("image", "Image"), ("zip", "Zip")]
 TYPE_LABEL = {"material": "PBR material", "model": "Model", "hdri": "HDRI", "project": "Project",
-              "image": "Image"}
+              "image": "Image", "zip": "Zipped"}
+INSIDE = {"material": "PBR material", "model": "model", "hdri": "HDRI", "project": "project"}
 
 
 class Asset:
     __slots__ = ("name", "type", "ext", "dir", "root", "files", "preview", "mtime", "size", "low",
-                 "where", "key")
+                 "where", "key", "uses", "part", "parts", "inside", "shows")
 
     def __init__(self, d, dir_, root, where):
         self.name, self.type, self.ext = d["name"], d["type"], d["ext"]
         self.dir, self.root, self.files, self.preview = dir_, root, d["files"], d["preview"]
         self.mtime, self.size = d.get("mtime", 0), d.get("size", 0)
         self.low, self.where = self.name.lower().replace("_", " "), where
+        self.uses = d.get("uses") or ()         # names of the pictures a model asks for
+        self.part, self.parts = False, ()       # part of a model; the parts of this model
+        self.inside, self.shows = d.get("inside"), d.get("shows", "")
         self.key = None                         # its name in search by look, made when needed
 
     @property
@@ -40,6 +44,9 @@ class Asset:
         label = TYPE_LABEL[self.type]
         if self.type == "material":
             return f"{label} · {len(self.files)} files"
+        if self.type == "zip":
+            return f"{label} · " + ", ".join(
+                f"{n} {INSIDE[k]}{'s' if n > 1 else ''}" for k, n in self.inside.items())
         return f"{label} · {self.ext.upper()}"
 
     def file_label(self, f):
@@ -55,6 +62,8 @@ class Library:
     def __init__(self):
         self.dirs = {}              # (root, folder) -> [Asset]
         self._all = None
+        self.parts_too = False      # also list the textures that belong to a model by themselves
+        self.hidden = 0
 
     def load(self, db, roots):
         wanted = set(roots)
@@ -87,11 +96,42 @@ class Library:
                     seen.add(path)
                     out += assets
             self._all = out
+            self._join()
         return self._all
 
+    def _join(self):
+        """Finds the materials and pictures that models use, so they aren't listed as well."""
+        folders, kids = {}, {}
+        for (_, path), assets in self.dirs.items():
+            if path not in folders:
+                folders[path] = assets
+                kids.setdefault(os.path.dirname(path), []).append(path)
+        for a in self._all:
+            a.part, a.parts = False, ()
+        for a in self._all:
+            if not a.uses:
+                continue
+            up = os.path.dirname(a.dir)
+            near = [a.dir] + kids.get(a.dir, []) + [k for d in kids.get(a.dir, []) for k in kids.get(d, [])]
+            near += [d for d in kids.get(up, []) if os.path.basename(d).lower() in TEX_DIRS]
+            uses = set(a.uses)
+            a.parts = [b for d in near for b in folders.get(d, ()) if b.type in ("material", "image")
+                       and any(f[0].lower() in uses for f in b.files)]
+            for b in a.parts:
+                b.part = True
+        self.hidden = sum(a.part for a in self._all)
+
+    def listed(self, folder, parts=False):
+        """The assets to show. A folder that only has parts of models shows them."""
+        out = self.under(folder)
+        if parts or self.parts_too:
+            return out
+        return [a for a in out if not a.part] or out
+
     def under(self, folder):
+        everything = self.all()
         if not folder:
-            return self.all()
+            return everything
         prefix = folder.rstrip("/") + "/"
         seen, out = set(), []
         for (root, path), assets in self.dirs.items():
@@ -102,8 +142,11 @@ class Library:
 
     def counts(self):
         """{folder: assets in it and below}, for every folder with something in it."""
+        self.all()
         total, seen = {}, set()
         for (root, path), assets in self.dirs.items():
+            if not self.parts_too:
+                assets = [a for a in assets if not a.part]
             if not assets or path in seen:
                 continue
             seen.add(path)
@@ -153,12 +196,13 @@ def search(assets, text, type_=None, ext=None, sort="name", reverse=False, label
         part.sort(key=key, reverse=reverse)
     if alike:
         alike.sort(key=lambda a: -looks[a.key])
-    return named + placed + alike
+    out = named + placed + alike
+    if words:                               # a model's textures come after everything else
+        out.sort(key=lambda a: a.part)
+    return out
 
 
 # ---- a model's textures -----------------------------------------------------------------
-
-_TEX_DIRS = ("textures", "texture", "tex", "maps", "materials", "images")
 
 
 def textures_for(asset, limit=4000):
@@ -170,7 +214,7 @@ def textures_for(asset, limit=4000):
     parent = os.path.dirname(asset.dir)
     try:
         start += [os.path.join(parent, d) for d in os.listdir(parent)
-                  if d.lower() in _TEX_DIRS and os.path.join(parent, d) != asset.dir]
+                  if d.lower() in TEX_DIRS and os.path.join(parent, d) != asset.dir]
     except OSError:
         pass
     files, sets, count = {}, [], 0

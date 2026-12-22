@@ -7,15 +7,17 @@ A folder whose modification time is the same as last time isn't read again, so c
 library that didn't change only costs one look per folder."""
 import json
 import os
+import re
 import sqlite3
 import struct
 import sys
+import urllib.parse
 
-from . import paths
-from .naming import group_folder
+from . import archive, paths
+from .naming import IMAGES, TEX_DIRS, group_folder, stem_ext
 
 # raise when group_folder's rules change, so everything is grouped again
-RULES = "1"
+RULES = "2"
 SKIP = {"node_modules", "__pycache__", "$recycle.bin", "system volume information", "lost+found",
         "__macosx"}
 
@@ -72,6 +74,45 @@ def text(name):
         return False
 
 
+_PICTURE = re.compile(rb'[^\\/"\x00-\x1f<>|:*?]{1,150}\.(?:png|jpe?g|tga|tiff?|bmp|webp|exr|psd|dds)\b', re.I)
+
+
+def pictures_in(path):
+    """The names of the pictures a model file or .mtl asks for."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        data = f.read(1 << 18 if size > 8 << 20 else -1)
+        if size > 8 << 20:                      # they're at the start or the end, the shape is between
+            f.seek(-(2 << 20), 2)
+            data += b"\n" + f.read()
+    names = {m.decode("utf-8", "replace").strip().lower() for m in _PICTURE.findall(data)}
+    if path.lower().endswith(".gltf"):
+        names |= {urllib.parse.unquote(n) for n in names}
+    # "map_Kd wood.png": the name comes after the last option
+    return sorted(names | {n.rsplit(" ", 1)[-1] for n in names if path.lower().endswith(".mtl")})[:200]
+
+
+def note_pictures(path, assets, names, subdirs):
+    """Notes which pictures each model uses, if there are any near it. They are shown with it."""
+    near = any(stem_ext(n)[1] in IMAGES for n in names) or any(d.lower() in TEX_DIRS for d in subdirs)
+    if not near:
+        try:
+            near = any(d.lower() in TEX_DIRS for d in os.listdir(os.path.dirname(path)))
+        except OSError:
+            pass
+    for a in assets if near else ():
+        if a["type"] == "model" and a["ext"] in ("fbx", "gltf", "dae", "obj"):
+            uses = set()
+            for f in a["files"]:
+                if stem_ext(f[0])[1] in ("fbx", "gltf", "dae", "mtl"):
+                    try:
+                        uses.update(pictures_in(os.path.join(path, f[0])))
+                    except OSError:
+                        pass
+            if uses:
+                a["uses"] = sorted(uses)
+
+
 def read_dir(path):
     names, subdirs, times = [], [], {}
     with os.scandir(path) as it:
@@ -88,6 +129,13 @@ def read_dir(path):
                 continue
     assets = group_folder(os.path.basename(path) or path, names,
                           lambda n: exr_is_pano(os.path.join(path, n)))
+    note_pictures(path, assets, names, subdirs)
+    have, there = set(names), {d.lower() for d in subdirs}
+    for n in names:
+        if n.lower().endswith(".zip") and n[:-4].lower() not in there:
+            a = archive.look_inside(os.path.join(path, n), have)
+            if a:
+                assets.append(a)
     for a in assets:
         try:
             times = os.stat(os.path.join(path, a["files"][0][0]))
