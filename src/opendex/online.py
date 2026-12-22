@@ -24,7 +24,8 @@ class Stopped(Exception):
 
 
 class Item:
-    __slots__ = ("source", "key", "name", "type", "tags", "thumb", "page", "low", "options", "date")
+    __slots__ = ("source", "key", "name", "type", "tags", "thumb", "page", "low", "options", "date",
+                 "groups")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -102,7 +103,8 @@ def polyhaven():
         thumb = a.get("thumbnail_url") or f"https://cdn.polyhaven.com/asset_img/thumbs/{key}.png?width=256&height=256"
         out.append(Item(source="Poly Haven", key=key, name=a.get("name") or key, type=kinds[a["type"]],
                         tags=(a.get("tags") or []) + (a.get("categories") or []), thumb=thumb,
-                        page=f"https://polyhaven.com/a/{key}", date=a.get("date_published") or 0))
+                        page=f"https://polyhaven.com/a/{key}", date=a.get("date_published") or 0,
+                        groups=[c.replace("_", " ") for c in a.get("categories") or []]))
     return out, error
 
 
@@ -129,6 +131,12 @@ def _ambient_list():
             return found
 
 
+def _group(id_):
+    """PavingStones150 -> Paving stones, the site's own category."""
+    name = re.sub(r"(HDRI)?\d*[A-Z]*$", "", id_) or id_
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).capitalize()
+
+
 def ambientcg():
     data, error = _cached("ambientcg.json", _ambient_list)
     kinds = {"Material": "material", "HDRI": "hdri", "3DModel": "model"}
@@ -137,7 +145,8 @@ def ambientcg():
         if a["type"] in kinds and a["options"]:
             out.append(Item(source="ambientCG", key=a["id"], name=a["name"], type=kinds[a["type"]],
                             tags=a["tags"] + [a["id"]], thumb=a["thumb"], options=a["options"],
-                            page=f"https://ambientcg.com/a/{a['id']}", date=-n))
+                            page=f"https://ambientcg.com/a/{a['id']}", date=-n,
+                            groups=[_group(a["id"])]))
     return out, error
 
 

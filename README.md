@@ -24,7 +24,8 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
   The first drag asks to install the add-on in Blender, then goes on. Nothing needs a restart.
 - **Drag into anything else** as normal files.
 - **Free online** tab: Poly Haven and ambientCG, all CC0. Select many, or search and take all that's shown:
-  it says how much it is before it downloads them, one after another.
+  it says how much it is before it downloads them, one after another. **Archive mode** takes whole
+  categories, or everything, at the size and into the folder or drive you pick.
 
 ## Easy on the computer
 
@@ -47,6 +48,7 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 | `src/opendex/naming.py` | which files belong together, from their names |
 | `src/opendex/scan.py` | reads folders into the index, as its own process |
 | `src/opendex/batch.py` | many downloads in one go |
+| `src/opendex/collect.py` | archive mode: picking whole categories |
 | `src/opendex/archive.py` | looks into zips and unpacks them |
 | `src/opendex/library.py` | search, and finding a model's textures |
 | `src/opendex/render.py`, `web/` | previews and the 3D viewer (three.js) |
