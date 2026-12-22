@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Free (CC0) assets from Poly Haven and ambientCG: the list, the pictures, the downloads."""
+import glob
 import hashlib
 import json
 import os
@@ -25,7 +26,7 @@ class Stopped(Exception):
 
 class Item:
     __slots__ = ("source", "key", "name", "type", "tags", "thumb", "page", "low", "options", "date",
-                 "groups")
+                 "groups", "size")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -104,7 +105,8 @@ def polyhaven():
         out.append(Item(source="Poly Haven", key=key, name=a.get("name") or key, type=kinds[a["type"]],
                         tags=(a.get("tags") or []) + (a.get("categories") or []), thumb=thumb,
                         page=f"https://polyhaven.com/a/{key}", date=a.get("date_published") or 0,
-                        groups=[c.replace("_", " ") for c in a.get("categories") or []]))
+                        groups=[c.replace("_", " ") for c in a.get("categories") or []],
+                        size=[mm / 1000 for mm in a.get("dimensions") or []] if kinds[a["type"]] == "model" else None))
     return out, error
 
 
@@ -238,11 +240,22 @@ def folder_for(root, item):
     return os.path.join(root, item.source, kind, name)
 
 
+def _clean(root):
+    """Half downloads from when the app was closed or the power went out."""
+    for d in glob.glob(os.path.join(glob.escape(root), ".download-*")):
+        try:
+            if time.time() - os.path.getmtime(d) > 86400:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def download(item, choice, root, progress=lambda done, total: None, stop=lambda: False):
     """Downloads one choice and returns its folder. Nothing half finished is ever left there."""
     label, total, files = choice
     final = folder_for(root, item)
     os.makedirs(root, exist_ok=True)
+    _clean(root)
     work = tempfile.mkdtemp(prefix=".download-", dir=root)      # hidden: the scan skips it
     try:
         done = 0

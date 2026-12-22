@@ -23,7 +23,8 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
   the mouse, a box shows where a model will stand until you click, an HDRI lights the scene.
   The first drag asks to install the add-on in Blender, then goes on. Nothing needs a restart.
 - **Drag into anything else** as normal files.
-- **Free online** tab: Poly Haven and ambientCG, all CC0. Select many, or search and take all that's shown:
+- **Free online** tab: Poly Haven and ambientCG, all CC0. Drag one straight into Blender: it gets its place
+  right away and appears there when it's downloaded. Select many, or search and take all that's shown:
   it says how much it is before it downloads them, one after another. **Archive mode** takes whole
   categories, or everything, at the size and into the folder or drive you pick.
 

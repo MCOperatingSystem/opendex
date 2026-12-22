@@ -1292,6 +1292,11 @@ class Window(QMainWindow):
             return [a.main]
         return a.paths()
 
+    def say_install(self):
+        self.bar.say(("Blender asks one last time to install a newer OpenDex add-on. From then on it updates by itself. "
+                      if blender.older() else "The first time, Blender asks to install the OpenDex add-on. ")
+                     + "Click OK there and it goes on with what you dragged.")
+
     def drag_assets(self, items):
         """To Blender goes one note that says which asset it is, to anything else its files."""
         gone = [a for a in items if not os.path.exists(a.main)]
@@ -1316,8 +1321,7 @@ class Window(QMainWindow):
                 return
             if not ready:
                 self.blender_ready = False      # looked at again when this window is used next
-                self.bar.say("The first time, Blender asks to install the OpenDex add-on. Click OK there and it "
-                             "goes on with what you dragged.")
+                self.say_install()
             start_drag(self.local.grid, [what], pic)
             return
         start_drag(self.local.grid, [f for a in items for f in self.plain_files(a)], pic)
@@ -1691,12 +1695,16 @@ class Window(QMainWindow):
         if not options or item.id in self.jobs:
             return
         choice = options[max(0, self.o_size.currentIndex())]
+        self.fetch(item, lambda: choice)
+
+    def fetch(self, item, pick, progress_=lambda done, total: None, done_=lambda folder, error: None):
+        """Downloads one asset. pick() gives the choice, on the other thread."""
         root = self.target()
-        stop = threading.Event()
-        self.jobs[item.id] = stop
+        stop = self.jobs[item.id] = threading.Event()
         state = {"at": 0}
 
         def step(p):
+            progress_(*p)
             if self.o_item is item:
                 self.o_bar.setRange(0, 1000 if p[1] else 0)
                 self.o_bar.setValue(int(1000 * p[0] / p[1]) if p[1] else 0)
@@ -1714,9 +1722,11 @@ class Window(QMainWindow):
             else:
                 self.note_download({item.id: folder}, root)
             self.online_details()
-        work = Work(self, lambda: online.download(item, choice, root, progress, stop.is_set), done, step)
+            done_(folder, error)
+        work = Work(self, lambda: online.download(item, pick(), root, progress, stop.is_set), done, step)
         self.o_bar.setRange(0, 0)
         self.online_details()
+        return stop
 
     def note_download(self, folders, root):
         """folders: {item id: folder} that were just downloaded below root."""
@@ -1913,11 +1923,85 @@ class Window(QMainWindow):
             b.grid.setFocus()
 
     def drag_online(self, items):
-        found = self.downloaded_assets(items[0])
+        item = items[0]
+        found = self.downloaded_assets(item)
         if found:
             self.drag_assets(found[:1])
+        elif item.id in self.jobs or self.many and item.id in (self.settings.get("downloads_left") or []):
+            self.bar.say(f"{item.name} is still being downloaded.")
+        elif not blender.running():
+            self.bar.say("Open Blender to drag this straight into it, or download it first to drag it anywhere else.")
         else:
-            self.bar.say("Download it first, then drag it out.")
+            self.drag_ahead(item)
+
+    def drag_ahead(self, item):
+        """Into Blender before it's downloaded: the download starts when Blender has it."""
+        try:
+            note = blender.waiting_note(item)
+            what = note if blender.installed(blender.running()) else blender.first_drop(note, item)
+        except OSError as e:
+            self.bar.say(f"This can't be dragged: {e.strerror}.")
+            return
+        if what != note:
+            self.blender_ready = False
+            self.say_install()
+        took = start_drag(self.web.grid, [what], self.web.grid.card(item)) != Qt.DropAction.IgnoreAction
+        if took and what == note:
+            self.fetch_for_blender(item, note)
+            return
+        # The add-on may still have to be installed, and not every system says how a drag ended
+        end = time.monotonic() + (300 if what != note else 10)
+        wait = QTimer(self, interval=300)
+
+        def look():
+            if blender.taken(note):
+                self.fetch_for_blender(item, note)
+            elif time.monotonic() < end:
+                return
+            wait.stop()
+            wait.deleteLater()
+        wait.timeout.connect(look)
+        wait.start()
+
+    def fetch_for_blender(self, item, note):
+        if item.id in self.jobs:
+            blender.tell(note, "failed", why="it's already being downloaded")
+            return
+        said = {"at": 0.0}
+        size = self.settings.get("texture_size", 2048)
+
+        def pick():
+            options = batch.look_up(item, self.o_cache)
+            if not options:
+                raise ValueError("The website has nothing to download for it.")
+            return options[online.best_choice(options, max(1, size // 1024) if size else 2)]
+
+        def beat():                             # also when nothing moves, so Blender knows it's not forgotten
+            if blender.called_off(note):
+                stop.set()
+            blender.tell(note, "loading", at=said["at"])
+
+        def progress(done, total):
+            said["at"] = min(1.0, done / total) if total else 0.0
+
+        def done(folder, error):
+            pulse.stop()
+            pulse.deleteLater()
+            if error:
+                blender.tell(note, "stopped" if isinstance(error, online.Stopped) else "failed",
+                             why=online.explain(error))
+                return
+
+            def ready(data, error):
+                if error:
+                    blender.tell(note, "failed", why=online.explain(error))
+                else:
+                    blender.tell(note, "ready", drop=data)
+            Work(self, lambda: blender.drop_data(blender.asset_in(folder, item.type), size), ready)
+        pulse = QTimer(self, interval=500)
+        pulse.timeout.connect(beat)
+        stop = self.fetch(item, pick, progress, done)
+        pulse.start()
 
     def closeEvent(self, e):
         for stop in [*self.jobs.values(), self.many]:

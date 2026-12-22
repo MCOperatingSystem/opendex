@@ -11,9 +11,11 @@ import time
 import zipfile
 
 from . import paths
-from .library import textures_for
+from .library import Library, textures_for
+from .scan import read_dir
 
 ADDON = "opendex_drop"
+RELOADS = (1, 5, 0)             # from this version on the add-on notices newer files and loads them
 FLATPAK = "org.blender.Blender"
 _here = os.path.dirname(os.path.abspath(__file__))
 SOURCE = next((p for p in (os.path.join(_here, "..", "blender", ADDON),
@@ -78,22 +80,50 @@ def version_of(exe):
     return _versions[exe]
 
 
-def installed(exe=""):
-    """True when this Blender (or, without one, any here) has this version of the add-on."""
-    mine = _version(os.path.join(SOURCE, "blender_manifest.toml"))
+def folders(exe=""):
+    """Where this Blender (or, without one, any here) has the add-on: the usual places, and where the
+    add-on itself said it is."""
+    v = version_of(exe)
     config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    homes = [os.path.join(config, "blender"),
-             os.path.expanduser(f"~/.var/app/{FLATPAK}/config/blender")]
-    return any(_version(p) == mine for h in homes
-               for p in glob.glob(f"{h}/{version_of(exe) or '*'}/extensions/user_default/{ADDON}/blender_manifest.toml"))
+    found = [f for h in (os.path.join(config, "blender"), os.path.expanduser(f"~/.var/app/{FLATPAK}/config/blender"))
+             for f in glob.glob(f"{h}/{v or '*'}/extensions/user_default/{ADDON}")]
+    for path in glob.glob(os.path.join(glob.escape(paths.DATA), "blender-*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                said = json.load(f)
+            if (not v or said["blender"] == v) and os.path.basename(said["folder"]) == ADDON:
+                found.append(said["folder"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return [f for f in dict.fromkeys(found) if _version(os.path.join(f, "blender_manifest.toml"))]
+
+
+def installed(exe=""):
+    """True when it has this version of the add-on. One that can load itself again is brought up to date."""
+    mine = _version(os.path.join(SOURCE, "blender_manifest.toml"))
+    ready = False
+    for folder in folders(exe):
+        theirs = _version(os.path.join(folder, "blender_manifest.toml"))
+        if theirs != mine and _number(theirs) >= RELOADS:
+            try:
+                for name in ("__init__.py", "blender_manifest.toml"):       # the manifest last: it says it's done
+                    part = os.path.join(folder, name + ".part")
+                    shutil.copyfile(os.path.join(SOURCE, name), part)
+                    os.replace(part, os.path.join(folder, name))
+                theirs = mine
+            except OSError:
+                pass
+        ready |= theirs == mine
+    return ready
+
+
+def _number(version):
+    return tuple(int(n) for n in re.findall(r"\d+", version))
 
 
 def older():
-    """True when a Blender here has another version of the add-on."""
-    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return bool(glob.glob(f"{config}/blender/*/extensions/user_default/{ADDON}/blender_manifest.toml")
-                + glob.glob(os.path.expanduser(
-                    f"~/.var/app/{FLATPAK}/config/blender/*/extensions/user_default/{ADDON}/blender_manifest.toml")))
+    """True when a Blender here has some version of the add-on."""
+    return bool(folders())
 
 
 def pack(path, first=None):
@@ -152,8 +182,7 @@ def takes(asset):
     return asset.type in ("model", "project") and asset.ext in TAKES
 
 
-def drop_file(asset, texture_size=0):
-    """Writes the .opendex file that Blender's add-on reads, and returns its path."""
+def drop_data(asset, texture_size=0):
     data = {"name": asset.name, "type": asset.type, "ext": asset.ext, "main": asset.main}
     if asset.type == "material":
         data["maps"] = asset.maps(texture_size)
@@ -161,6 +190,58 @@ def drop_file(asset, texture_size=0):
         data["maps"] = {"color": asset.main}
     elif asset.type == "model":
         data["files"], data["sets"] = textures_for(asset)
+    return data
+
+
+def drop_file(asset, texture_size=0):
+    """Writes the .opendex file that Blender's add-on reads, and returns its path."""
+    return _write_note(asset.name, drop_data(asset, texture_size))
+
+
+# ---- a drag of something that isn't downloaded yet ------------------------------------------
+# The note names a second file, which says how far it is and in the end what to add. Blender leaves
+# note.taken when it has the note, and note.stop when it's called off there.
+
+def waiting_note(item):
+    note = _write_note(item.name, {"name": item.name, "type": item.type, "size": item.size, "waiting": True})
+    tell(note, "loading", at=0)
+    return note
+
+
+def tell(note, state, **more):
+    """state: loading (at: 0 to 1), ready (drop: what a normal note says), failed (why) or stopped."""
+    part = note + ".part"
+    try:
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump({"state": state, **more}, f)
+        os.replace(part, note + ".state")
+    except OSError:
+        pass                                    # Blender notices that nothing comes any more
+
+
+def taken(note):
+    return os.path.exists(note + ".taken")
+
+
+def called_off(note):
+    return os.path.exists(note + ".stop")
+
+
+def asset_in(folder, type_):
+    """The asset of this type in a folder that was just downloaded."""
+    lib, stack = Library(), [folder]
+    while stack:
+        path = stack.pop()
+        assets, subdirs = read_dir(path)
+        lib.put(path, folder, assets)
+        stack += [os.path.join(path, s) for s in subdirs]
+    fits = [a for a in lib.all() if a.type == type_ and takes(a)]
+    if not fits:
+        raise ValueError("there's nothing in it that Blender takes")
+    return max(fits, key=lambda a: len(a.files))
+
+
+def _write_note(title, data):
     os.makedirs(paths.DROPS, exist_ok=True)
     for old in glob.glob(os.path.join(glob.escape(paths.DROPS), "*")):
         try:
@@ -169,7 +250,7 @@ def drop_file(asset, texture_size=0):
         except OSError:
             pass
     folder = tempfile.mkdtemp(dir=paths.DROPS)
-    name = re.sub(r"[^\w\- ]+", "_", asset.name).strip()[:80] or "asset"
+    name = re.sub(r"[^\w\- ]+", "_", title).strip()[:80] or "asset"
     path = os.path.join(folder, name + ".opendex")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)

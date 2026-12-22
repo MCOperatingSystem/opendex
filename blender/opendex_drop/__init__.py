@@ -4,14 +4,18 @@ under the mouse, a model is placed under the mouse with its textures, an HDRI li
 
 OpenDex drops one small .opendex file that says which asset it is and where its files are."""
 import json
+import math
 import os
 import time
 
+import addon_utils
+import blf
 import bpy
 import gpu
+from bpy.app.handlers import persistent
 from gpu_extras.batch import batch_for_shader
 from bpy_extras import view3d_utils
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 DATA_MAPS = {"color", "emission", "sheen"}      # every other map is numbers, not colours
 
@@ -323,10 +327,24 @@ def foot(box):
     return Vector(((box[0].x + box[1].x) / 2, (box[0].y + box[1].y) / 2, box[0].z)) if box else Vector()
 
 
-def move(objects, by):
-    for o in objects:
-        if o.parent is None or o.parent not in objects:
-            o.matrix_world.translation += by
+def placed_at(at, turn):
+    """Moves something that stands on (0, 0, 0) to where it goes."""
+    return Matrix.Translation(at) @ Matrix.Rotation(turn, 4, "Z")
+
+
+def move(context, objects, by, title):
+    """by: a matrix. Models with a moving part get a parent, or their first frame would take them back."""
+    roots = [o for o in objects if o.parent is None or o.parent not in objects]
+    if any(o.animation_data and (o.animation_data.action or o.animation_data.nla_tracks) for o in roots):
+        empty = bpy.data.objects.new(title, None)
+        context.collection.objects.link(empty)
+        for o in roots:
+            o.parent = empty
+        empty.matrix_world = by
+        objects.append(empty)
+        return
+    for o in roots:
+        o.matrix_world = by @ o.matrix_world
 
 
 KINDS = ("objects", "collections", "meshes", "curves", "armatures", "materials", "images", "actions",
@@ -365,30 +383,232 @@ def add_hdri(context, data):
     return world
 
 
+# ---- staying up to date ---------------------------------------------------------------------
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def version_here():
+    try:
+        with open(os.path.join(HERE, "blender_manifest.toml"), encoding="utf-8") as f:
+            return next((x.split('"')[1] for x in f if x.startswith("version")), "")
+    except (OSError, IndexError):
+        return ""
+
+
+VERSION = version_here()        # of the code that runs now. OpenDex may put newer files here
+
+
+def tell_opendex(note):
+    """Leaves word where this add-on is, so OpenDex finds it wherever Blender keeps its add-ons."""
+    drops = os.path.dirname(os.path.dirname(os.path.abspath(note)))
+    if os.path.basename(drops) != "drops":
+        return
+    blender = "%d.%d" % bpy.app.version[:2]
+    path = os.path.join(os.path.dirname(drops), f"blender-{blender}.json")
+    text = json.dumps({"blender": blender, "folder": HERE})
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                if f.read() == text:
+                    return
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        pass
+
+
+def load_newer(context, note):
+    """Loads the newer files of this add-on, and then drops the note again at the same place."""
+    window, area = context.window, context.area
+    region = context.region
+
+    def again():
+        addon_utils.disable(__package__, default_set=False)
+        addon_utils.enable(__package__, default_set=False)
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            bpy.ops.opendex.drop("INVOKE_DEFAULT", filepath=note)
+    bpy.app.timers.register(again, first_interval=0.01)
+
+
 # ---- the drop -----------------------------------------------------------------------------
 
 def under_mouse(context, xy):
-    """(object, material slot, point) under the mouse in the 3D view. With nothing there,
-    the point is on the floor."""
+    """(object, material slot, point, which way its surface faces) under the mouse in the 3D view.
+    With nothing there, the point is on the floor."""
     region, view = context.region, context.region_data
     start = view3d_utils.region_2d_to_origin_3d(region, view, xy)
     way = view3d_utils.region_2d_to_vector_3d(region, view, xy)
     graph = context.evaluated_depsgraph_get()
-    hit, point, _, face, obj, _ = context.scene.ray_cast(graph, start, way)
+    hit, point, normal, face, obj, _ = context.scene.ray_cast(graph, start, way)
     if hit:
         slot = 0
         try:
             slot = obj.evaluated_get(graph).data.polygons[face].material_index
         except (AttributeError, IndexError):
             pass
-        return obj, slot, point
+        return obj, slot, point, -normal if normal.dot(way) > 0 else normal.copy()
     if abs(way.z) > 1e-4 and -start.z / way.z > 0:
         point = start + way * (-start.z / way.z)
         if point.length < 1000:
-            return None, 0, point
-    return None, 0, Vector((0, 0, 0))
+            return None, 0, point, UP
+    return None, 0, Vector((0, 0, 0)), UP
 
 
+def snap(context, box, point, normal):
+    """(where the foot of this box goes, how far it's turned) so that it touches the surface there: it stands
+    on top, hangs below, or has its back to a wall."""
+    size = box[1] - box[0]
+    if normal.z > 0.5:
+        return point, 0.0
+    if normal.z < -0.7:
+        return point - Vector((0, 0, size.z)), 0.0
+    out = Vector((normal.x, normal.y, 0)).normalized()
+    at = point + out * (size.y / 2 + 0.001)
+    at.z -= size.z / 2
+    # Near the ground it stands on that. From just above the mouse's height, as the ground may be a table.
+    hit, floor, *_ = context.scene.ray_cast(context.evaluated_depsgraph_get(), Vector((at.x, at.y, point.z)),
+                                            Vector((0, 0, -1)))
+    ground = floor.z if hit else 0.0 if point.z >= 0 else None
+    if ground is not None and at.z < ground + size.z * 0.25:
+        at.z = ground
+    return at, math.atan2(out.x, -out.y)        # a model's front is -Y
+
+
+# ---- what OpenDex is still downloading ------------------------------------------------------
+
+def state_of(note):
+    """How far OpenDex is with it: {"state": loading, ready, failed or stopped, ...}"""
+    try:
+        with open(note + ".state", encoding="utf-8") as f:
+            state = json.load(f)
+        if state["state"] == "loading" and time.time() - max(
+                os.path.getmtime(note + ".state"), os.path.getmtime(note + ".taken")) > 30:
+            return {"state": "failed", "why": "OpenDex was closed."}
+        return state
+    except (OSError, ValueError, KeyError):
+        return {"state": "loading", "at": 0}
+
+
+def leave(note, what):
+    """A sign for OpenDex: taken or stop."""
+    try:
+        with open(f"{note}.{what}", "w"):
+            pass
+    except OSError:
+        pass
+
+
+def draw_lines(points, color):
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    shader.bind()
+    shader.uniform_float("color", color)
+    batch_for_shader(shader, "LINES", {"pos": points}).draw(shader)
+
+
+class Coming:
+    """Something that has its place already and is still being downloaded. Work goes on meanwhile."""
+    all = []
+
+    def __init__(self, note, data, point, obj, slot, turn):
+        self.note, self.title, self.type = note, data["name"], data["type"]
+        self.point, self.slot, self.turn = Vector(point or (0, 0, 0)), slot, turn
+        self.obj = obj.name if obj else ""
+        self.box = box_of(data) if self.type in ("model", "project") else None
+        self.at = 0
+        self.lines = (bpy.types.SpaceView3D.draw_handler_add(self.draw_box, (), "WINDOW", "POST_VIEW"),
+                      bpy.types.SpaceView3D.draw_handler_add(self.draw_text, (), "WINDOW", "POST_PIXEL"))
+        Coming.all.append(self)
+        if not bpy.app.timers.is_registered(look_after):
+            bpy.app.timers.register(look_after, first_interval=0.1)
+
+    def forget(self):
+        for h in self.lines:
+            bpy.types.SpaceView3D.draw_handler_remove(h, "WINDOW")
+        Coming.all.remove(self)
+
+    def draw_box(self):
+        if self.box:
+            by = placed_at(self.point, self.turn)
+            draw_lines([by @ p for p in corner_lines(*self.box)], (0.85, 0.9, 0.25, 1.0))
+
+    def draw_text(self):
+        region, view = bpy.context.region, bpy.context.region_data
+        at = None
+        if view and self.type != "hdri":
+            at = view3d_utils.location_3d_to_region_2d(region, view, self.point)
+        if at is None:
+            at = Vector((region.width / 2, 40 + 20 * Coming.all.index(self)))
+        size = bpy.context.preferences.system.ui_scale
+        text = f"{self.title}  {int(100 * self.at)}%"
+        blf.size(0, 13 * size)
+        blf.color(0, 1, 1, 1, 1)
+        blf.enable(0, blf.SHADOW)
+        blf.shadow(0, 3, 0, 0, 0, 1)
+        blf.position(0, at.x - blf.dimensions(0, text)[0] / 2, at.y - 24 * size, 0)
+        blf.draw(0, text)
+        blf.disable(0, blf.SHADOW)
+
+
+def box_of(data):
+    """A box as big as the website says, standing on (0, 0, 0). Without that, one metre."""
+    x, y, z = data.get("size") or (1, 1, 1)
+    return Vector((-x / 2, -y / 2, 0)), Vector((x / 2, y / 2, z))
+
+
+def views():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                yield window, area, next(r for r in area.regions if r.type == "WINDOW")
+
+
+def say(text):
+    window = next(iter(bpy.context.window_manager.windows), None)
+    if window:
+        with bpy.context.temp_override(window=window):
+            bpy.context.window_manager.popup_menu(lambda m, c: m.layout.label(text=text), title="OpenDex", icon="ERROR")
+
+
+def look_after():
+    """Adds what has arrived, once nothing else is going on in Blender."""
+    for c in list(Coming.all):
+        state = state_of(c.note)
+        kind = state["state"]
+        if kind == "loading":
+            c.at = state.get("at", 0)
+            continue
+        c.at = 1
+        if kind == "ready":
+            place = next(views(), None)
+            busy = any(len(w.modal_operators) for w in bpy.context.window_manager.windows)
+            if place is None or busy or bpy.context.mode != "OBJECT":
+                continue                        # never into the middle of something
+            c.forget()
+            window, area, region = place
+            try:
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    bpy.ops.opendex.drop("EXEC_DEFAULT", True, filepath=c.note, placed=True, at=c.point,
+                                         onto=c.obj, slot=c.slot, turn=c.turn)
+            except RuntimeError as e:
+                say(str(e).strip())
+        else:
+            c.forget()
+            if kind == "failed":
+                say(f"{c.title} couldn't be added. {state.get('why', '')}")
+    for _, area, _ in views():
+        area.tag_redraw()
+    return 0.4 if Coming.all else None
+
+
+@persistent
+def another_file(*a):
+    """What was on its way belongs to the scene that's closed now."""
+    for c in list(Coming.all):
+        c.forget()
+
+
+UP = Vector((0, 0, 1))
 EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
 # What still goes to the 3D view while an operator waits for a click: turning, moving and zooming it
 VIEW = {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "WHEELINMOUSE", "WHEELOUTMOUSE", "TRACKPADPAN",
@@ -428,19 +648,42 @@ class OPENDEX_OT_drop(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
 
     filepath: bpy.props.StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    # Only for what had its place before it was downloaded
+    placed: bpy.props.BoolProperty(options={"SKIP_SAVE", "HIDDEN"})
+    at: bpy.props.FloatVectorProperty(options={"SKIP_SAVE", "HIDDEN"})
+    onto: bpy.props.StringProperty(options={"SKIP_SAVE", "HIDDEN"})
+    slot: bpy.props.IntProperty(options={"SKIP_SAVE", "HIDDEN"})
+    turn: bpy.props.FloatProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def read(self):
         with open(self.filepath, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if data.get("waiting"):
+            if not os.path.exists(self.filepath + ".taken"):
+                leave(self.filepath, "taken")
+            state = state_of(self.filepath)
+            if state["state"] == "ready":
+                return state["drop"]
+            if state["state"] != "loading":
+                raise ValueError(state.get("why") or "it was stopped in OpenDex")
+        return data
 
     def invoke(self, context, event):
-        self.target = (None, 0, None)
+        tell_opendex(self.filepath)
+        newer = version_here()
+        tried = bpy.app.driver_namespace.get("opendex_tried")
+        if not Coming.all and newer not in ("", VERSION, tried):
+            bpy.app.driver_namespace["opendex_tried"] = newer       # once, should it not work
+            load_newer(context, self.filepath)
+            return {"CANCELLED"}
+        self.target, self.pulse = (None, 0, None, UP), None
         if context.region_data and context.area.type == "VIEW_3D":
             self.target = under_mouse(context, (event.mouse_region_x, event.mouse_region_y))
             try:
                 data = self.read()
+                self.waiting = bool(data.get("waiting"))
                 if data["type"] == "material" and not can_have(self.target[0]):
-                    return self.ask(context, "Click the object that gets this texture.  Esc cancels.",
+                    return self.ask(context, "Click the object that gets this texture.  Right-click cancels.",
                                     "EYEDROPPER")
                 if data["type"] in ("model", "project"):
                     return self.place(context, data)
@@ -451,6 +694,11 @@ class OPENDEX_OT_drop(bpy.types.Operator):
 
     # A model: it's loaded, but until the click only a box shows where it will stand
     def place(self, context, data):
+        self.title = data["name"]
+        if self.waiting:
+            self.box = box_of(data)
+            self.spot = snap(context, self.box, *self.target[2:])
+            return self.ask(context, "Click where it should stand.  Right-click cancels.", "")
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
         self.before = everything()
@@ -464,15 +712,15 @@ class OPENDEX_OT_drop(bpy.types.Operator):
             context.window.cursor_set("DEFAULT")
         self.box = bounds(context, self.new)
         if self.box is None:
-            move(self.new, self.target[2])
+            move(context, self.new, Matrix.Translation(self.target[2]), self.title)
             return {"FINISHED"}
-        self.title = data["name"]
         self.active = context.view_layer.objects.active
         self.shown = [o for o in self.new if o.name in context.view_layer.objects and not o.hide_get()]
         self.selected = [o for o in self.shown if o.select_get()]
         for o in self.shown:
             o.hide_set(True)
-        return self.ask(context, "Click where it should stand.  Esc cancels.", "")
+        self.spot = snap(context, self.box, *self.target[2:])
+        return self.ask(context, "Click where it should stand.  Right-click cancels.", "")
 
     # A texture that wasn't dropped on an object: the next click says which one
     def ask(self, context, text, cursor):
@@ -482,6 +730,9 @@ class OPENDEX_OT_drop(bpy.types.Operator):
         self.cursor = cursor
         if cursor:
             context.window.cursor_modal_set(cursor)
+        self.text = text
+        if self.waiting:
+            self.pulse = context.window_manager.event_timer_add(0.5, window=context.window)
         self.area.header_text_set(text)
         self.area.tag_redraw()
         context.window_manager.modal_handler_add(self)
@@ -492,26 +743,20 @@ class OPENDEX_OT_drop(bpy.types.Operator):
             if bpy.context.region != self.region:
                 return
             if self.placing:
-                at = self.target[2]
-                low, high = (at + c - foot(self.box) for c in self.box)
-                self.draw_lines(corner_lines(low, high), (0.85, 0.9, 0.25, 1.0))
-                points, colors = grid_lines(at, (high.x - low.x) * 0.4, (high.y - low.y) * 0.4)
+                by = placed_at(*self.spot)
+                low, high = (c - foot(self.box) for c in self.box)
+                draw_lines([by @ p for p in corner_lines(low, high)], (0.85, 0.9, 0.25, 1.0))
+                points, colors = grid_lines(Vector(), (high.x - low.x) * 0.4, (high.y - low.y) * 0.4)
+                points = [by @ p for p in points]
                 shader = gpu.shader.from_builtin("SMOOTH_COLOR")
                 gpu.state.blend_set("ALPHA")
                 batch_for_shader(shader, "LINES", {"pos": points, "color": colors}).draw(shader)
                 gpu.state.blend_set("NONE")
             elif self.over is not None:
                 c = [self.over.matrix_world @ Vector(v) for v in self.over.bound_box]
-                self.draw_lines([c[i] for pair in EDGES for i in pair], (1.0, 0.45, 0.1, 1.0))
+                draw_lines([c[i] for pair in EDGES for i in pair], (1.0, 0.45, 0.1, 1.0))
         except ReferenceError:
             pass
-
-    @staticmethod
-    def draw_lines(points, color):
-        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        shader.bind()
-        shader.uniform_float("color", color)
-        batch_for_shader(shader, "LINES", {"pos": points}).draw(shader)
 
     @property
     def placing(self):
@@ -521,6 +766,8 @@ class OPENDEX_OT_drop(bpy.types.Operator):
         bpy.types.SpaceView3D.draw_handler_remove(self.lines, "WINDOW")
         if self.cursor:
             context.window.cursor_modal_restore()
+        if self.pulse:
+            context.window_manager.event_timer_remove(self.pulse)
         self.area.header_text_set(None)
         self.area.tag_redraw()
 
@@ -530,9 +777,20 @@ class OPENDEX_OT_drop(bpy.types.Operator):
     def modal(self, context, event):
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             self.stop(context)
-            if self.placing:
+            if self.waiting:
+                leave(self.filepath, "stop")
+            elif self.placing:
                 undo_load(self.before)
             return {"CANCELLED"}
+        if event.type == "TIMER" and self.waiting:
+            state = state_of(self.filepath)
+            if state["state"] in ("failed", "stopped"):
+                self.stop(context)
+                if state["state"] == "failed":
+                    self.report({"ERROR"}, f"That can't be added: {state.get('why', '')}")
+                return {"CANCELLED"}
+            self.area.header_text_set(self.text + (
+                f"  Downloading: {int(100 * state.get('at', 0))}%" if state["state"] == "loading" else ""))
         click = event.type == "LEFTMOUSE" and event.value == "PRESS"
         if event.type == "MOUSEMOVE" or click:
             x, y = event.mouse_x - self.region.x, event.mouse_y - self.region.y
@@ -543,9 +801,13 @@ class OPENDEX_OT_drop(bpy.types.Operator):
             self.over = found[0] if can_have(found[0]) else None
             if self.placing or self.over is not None:
                 self.target = found
+            if self.placing:
+                self.spot = snap(context, self.box, *found[2:])
             self.area.tag_redraw()
             if click and self.placing:
                 self.stop(context)
+                if self.waiting:
+                    return self.execute(context)
                 return self.stand(context)
             if click and self.over is not None:
                 self.stop(context)
@@ -561,7 +823,7 @@ class OPENDEX_OT_drop(bpy.types.Operator):
     def stand(self, context):
         for o in self.shown:
             o.hide_set(False)
-        move(self.new, self.target[2] - foot(self.box))
+        move(context, self.new, placed_at(*self.spot) @ Matrix.Translation(-foot(self.box)), self.title)
         for o in context.selected_objects:
             o.select_set(False)
         for o in self.selected:
@@ -571,9 +833,17 @@ class OPENDEX_OT_drop(bpy.types.Operator):
         return {"FINISHED"}
 
     def execute(self, context):
-        obj, slot, point = getattr(self, "target", (None, 0, None))
+        obj, slot, point, _ = getattr(self, "target", (None, 0, None, UP))
+        turn = 0.0
+        if self.placed:
+            obj, slot, point, turn = bpy.data.objects.get(self.onto), self.slot, Vector(self.at), self.turn
+        elif self.placing:
+            point, turn = self.spot
         try:
             data = self.read()
+            if data.get("waiting"):
+                Coming(self.filepath, data, point, obj, slot, turn)
+                return {"CANCELLED"}            # nothing to undo yet
             if context.mode != "OBJECT" and data["type"] in ("model", "project"):
                 bpy.ops.object.mode_set(mode="OBJECT")
             if data["type"] == "image" and not can_have(obj):
@@ -583,7 +853,7 @@ class OPENDEX_OT_drop(bpy.types.Operator):
                                                align="VIEW")
             elif data["type"] in ("material", "image"):
                 if not can_have(obj):
-                    self.report({"WARNING"}, "Drop the texture on an object")
+                    self.report({"ERROR" if self.placed else "WARNING"}, "Drop the texture on an object")
                     return {"CANCELLED"}
                 apply_material(data, obj, slot)
                 show_materials(context)
@@ -591,7 +861,8 @@ class OPENDEX_OT_drop(bpy.types.Operator):
                 add_hdri(context, data)
             else:
                 new = load_model(context, data)
-                move(new, (point or Vector()) - foot(bounds(context, new)))
+                move(context, new, placed_at(point or Vector(), turn)
+                     @ Matrix.Translation(-foot(bounds(context, new))), data["name"])
         except (OSError, ValueError, KeyError, RuntimeError) as e:
             self.report({"ERROR"}, f"That can't be added: {e}")
             return {"CANCELLED"}
@@ -613,7 +884,7 @@ class OPENDEX_FH_drop(bpy.types.FileHandler):
 CLASSES = (OPENDEX_OT_drop, OPENDEX_FH_drop)
 
 
-FIRST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "first.opendex")
+FIRST = os.path.join(HERE, "first.opendex")
 
 
 def add_first():
@@ -643,11 +914,16 @@ def add_first():
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    bpy.app.handlers.load_pre.append(another_file)
     if os.path.exists(FIRST) and not bpy.app.background:
         bpy.app.timers.register(add_first, first_interval=0.3)
 
 
 def unregister():
+    another_file()
+    bpy.app.handlers.load_pre.remove(another_file)
+    if bpy.app.timers.is_registered(look_after):
+        bpy.app.timers.unregister(look_after)
     if bpy.app.timers.is_registered(add_first):
         bpy.app.timers.unregister(add_first)
     for c in reversed(CLASSES):
