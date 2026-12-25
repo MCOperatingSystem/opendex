@@ -29,7 +29,7 @@ class Folder(unittest.TestCase):
     def scan(self):
         out = []
         ok = scan.scan(self.root, self.db, out.append)
-        return ok, {os.path.relpath(m["dir"], self.root): m["assets"] for m in out}
+        return ok, {os.path.relpath(m["dir"], self.root).replace(os.sep, "/"): m["assets"] for m in out}
 
 
 class Scan(Folder):

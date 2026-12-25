@@ -45,6 +45,9 @@ def size_text(n):
 
 def reveal(path):
     """Shows a file in the file manager, selected if the file manager can."""
+    if sys.platform == "win32":
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+        return
     url = QUrl.fromLocalFile(path).toString(QUrl.ComponentFormattingOption.FullyEncoded)
     try:
         r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
@@ -896,14 +899,14 @@ class Window(QMainWindow):
 
     def add_root(self, path):
         path = os.path.abspath(path)
-        if path in ("/", "/proc", "/sys", "/dev"):
+        if path in ("/", "/proc", "/sys", "/dev", os.environ.get("SystemDrive", "C:") + "\\"):
             self.bar.say("That's the whole system. Pick the folder or drive your assets are on.")
             return
         for r in self.roots:
-            if path == r or path.startswith(r + "/"):
+            if paths.inside(path, r):
                 self.bar.say(f"{path} is already in the list, as part of {r}.")
                 return
-        for r in [r for r in self.roots if r.startswith(path + "/")]:
+        for r in [r for r in self.roots if paths.inside(r, path)]:
             self.remove_root(r, ask=False)
         self.roots.append(path)
         self.keep("folders", self.roots)
@@ -1735,7 +1738,7 @@ class Window(QMainWindow):
         places = places if isinstance(places, dict) else {}
         places.update(folders)
         self.keep("downloaded", places)
-        inside = next((r for r in self.roots if root == r or root.startswith(r + "/")), None)
+        inside = next((r for r in self.roots if paths.inside(root, r)), None)
         if not inside:
             self.roots.append(root)
             self.keep("folders", self.roots)
@@ -2039,7 +2042,8 @@ class _OnlinePicture(QRunnable):
 
 def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    os.nice(5)                                  # everything else on the computer goes first
+    if hasattr(os, "nice"):
+        os.nice(5)                              # everything else on the computer goes first
     flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
     # 3D is drawn by the graphics card, or the processor where that's not possible. Putting the
     # page into the window always goes through the processor: some drivers show nothing otherwise.

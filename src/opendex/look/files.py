@@ -67,6 +67,10 @@ def _pick(name):
         parts = f["filename"][:-4].split("-")
         if not f["filename"].endswith(".whl") or parts[-3:-1] != [me, me] or f.get("yanked"):
             continue
+        if sys.platform == "win32":
+            if parts[-1] == "win_" + platform.machine().lower():
+                return f["url"], f["size"], f["digests"]["sha256"]
+            continue
         for a, b, machine in re.findall(r"manylinux_(\d+)_(\d+)_(\w+?)(?:\.|$)", parts[-1]):
             if machine == platform.machine() and (int(a), int(b)) <= libc:
                 return f["url"], f["size"], f["digests"]["sha256"]

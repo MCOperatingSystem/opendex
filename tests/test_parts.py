@@ -48,7 +48,7 @@ class Parts(Folder):
         self.assertEqual({a.name for a in lib.listed("")}, {"chair", "desk", "other", "brick"})
         self.assertEqual({a.name for a in lib.all() if a.part}, {"my_chair", "seat", "top"})
         self.assertEqual(lib.hidden, 3)
-        self.assertEqual({a.name for a in lib.listed(os.path.join(self.top, "desk/textures"))}, {"top"})
+        self.assertEqual({a.name for a in lib.listed(os.path.join(self.top, "desk", "textures"))}, {"top"})
         self.assertEqual([a.name for a in search(lib.listed("", True), "chair")], ["chair", "other", "my_chair", "seat"])
         lib.parts_too = True
         self.assertEqual(len(lib.listed("")), 7)

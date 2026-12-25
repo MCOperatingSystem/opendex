@@ -3,6 +3,7 @@
 import json
 import os
 
+from . import paths
 from .naming import LABELS, TEX_DIRS, pick_maps, split_name, stem_ext
 
 TYPES = [("material", "Texture"), ("model", "Model"), ("hdri", "HDRI"), ("project", "Project"),
@@ -80,7 +81,7 @@ class Library:
                 self.dirs[root, path] = []
             return
         rel = os.path.relpath(path, os.path.dirname(root) or "/")
-        where = rel.lower().replace("_", " ")
+        where = rel.replace(os.sep, "/").lower().replace("_", " ")
         self.dirs[root, path] = [Asset(a, path, root, where) for a in assets]
 
     def drop_root(self, root):
@@ -134,10 +135,9 @@ class Library:
         everything = self.all()
         if not folder:
             return everything
-        prefix = folder.rstrip("/") + "/"
         seen, out = set(), []
         for (root, path), assets in self.dirs.items():
-            if (path == folder or path.startswith(prefix)) and path not in seen:
+            if paths.inside(path, folder) and path not in seen:
                 seen.add(path)
                 out += assets
         return out
@@ -222,7 +222,7 @@ def textures_for(asset, limit=4000):
     files, sets, count = {}, [], 0
     for top in start:
         for path, dirs, names in os.walk(top):
-            depth = os.path.relpath(path, top).count("/") + (path != top)
+            depth = os.path.relpath(path, top).count(os.sep) + (path != top)
             dirs[:] = [] if depth >= 3 else sorted(d for d in dirs if not d.startswith("."))
             names = [n for n in names if stem_ext(n)[1] in IMAGES]
             count += len(names)

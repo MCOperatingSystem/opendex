@@ -38,16 +38,20 @@ def open_index(path=None):
 
 def _open(path):
     db = sqlite3.connect(path, timeout=30)
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA synchronous=NORMAL")
-    db.execute("CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY, root TEXT, mtime INTEGER,"
-               " subdirs TEXT, assets TEXT)")
-    db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
-    row = db.execute("SELECT value FROM meta WHERE key='rules'").fetchone()
-    if not row or row[0] != RULES:
-        db.execute("UPDATE dirs SET mtime=-1")
-        db.execute("INSERT OR REPLACE INTO meta VALUES ('rules', ?)", (RULES,))
-        db.commit()
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY, root TEXT, mtime INTEGER,"
+                   " subdirs TEXT, assets TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        row = db.execute("SELECT value FROM meta WHERE key='rules'").fetchone()
+        if not row or row[0] != RULES:
+            db.execute("UPDATE dirs SET mtime=-1")
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('rules', ?)", (RULES,))
+            db.commit()
+    except sqlite3.DatabaseError:
+        db.close()                          # Windows can't remove an open file
+        raise
     return db
 
 
@@ -191,9 +195,14 @@ def scan(root, db, emit, full=False):
 
 def step_aside():
     """Only use the processor and the drive when nothing else wants them."""
+    import ctypes
+    if sys.platform == "win32":
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), 0x40)      # idle
+        return
     try:
         os.nice(14)
-        import ctypes
         call = {"x86_64": 251, "aarch64": 30}.get(os.uname().machine)
         if call:                                # ioprio_set(this process, idle)
             ctypes.CDLL(None).syscall(call, 1, 0, 3 << 13)

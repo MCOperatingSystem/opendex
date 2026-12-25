@@ -22,6 +22,11 @@ DROPS = os.path.join(DATA, "drops")
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
+def inside(path, root):
+    """True when path is this folder or somewhere in it."""
+    return path == root or path.startswith(os.path.join(root, ""))
+
+
 def move_old():
     """The very first version was called Asset Sorter: keep its folder list and previews."""
     for new in (CONFIG, DATA, CACHE):
