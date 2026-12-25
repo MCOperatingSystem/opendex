@@ -28,6 +28,11 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
   it says how much it is before it downloads them, one after another. **Archive mode** takes whole
   categories, or everything, at the size and into the folder or drive you pick.
 
+## Install
+
+MC OS, Fedora, Debian, Ubuntu, Arch: from the MCOS Store. Windows: get `opendex-…-windows-setup.exe` from
+[Releases](https://github.com/MCOperatingSystem/opendex/releases/latest) and open it.
+
 ## Easy on the computer
 
 - Only what's on screen gets a preview, one at a time, with a rest after each. It's made once and

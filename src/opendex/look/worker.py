@@ -3,12 +3,15 @@
 
     python -m opendex.look.worker read      looks at the pictures of the assets, slowly
     python -m opendex.look.worker find      answers searches, and ends after a minute without any"""
+import ctypes
 import glob
 import json
 import os
+import queue
 import select
 import sqlite3
 import sys
+import threading
 import time
 
 from . import files
@@ -19,6 +22,7 @@ import numpy as np  # noqa: E402
 from . import model  # noqa: E402
 
 IDLE = 60
+_last = 0, 0                     # how long the processor rested and ran in all, last time
 MOST = 400                      # results for one search
 
 
@@ -55,6 +59,9 @@ class Labels:
 # ---- looking at pictures ----------------------------------------------------------------
 
 def on_battery():
+    if sys.platform == "win32":
+        status = (ctypes.c_ubyte * 12)()        # SYSTEM_POWER_STATUS: the first byte is 0 on battery
+        return bool(ctypes.WinDLL("kernel32").GetSystemPowerStatus(status)) and status[0] == 0
     kinds = {}
     for d in glob.glob("/sys/class/power_supply/*"):
         try:
@@ -70,6 +77,13 @@ def on_battery():
 
 def busy():
     """Something else is working hard: a render, a game, a build."""
+    if sys.platform == "win32":
+        global _last
+        t = [ctypes.c_uint64() for _ in range(3)]       # idle, kernel (with idle), user
+        ctypes.WinDLL("kernel32").GetSystemTimes(*map(ctypes.byref, t))
+        now = t[0].value, t[1].value + t[2].value
+        (idle, all_), _last = _last, now
+        return idle > 0 and now[1] > all_ and 1 - (now[0] - idle) / (now[1] - all_) > 0.5
     return os.getloadavg()[0] > 1 + (os.cpu_count() or 1) * 0.4
 
 
@@ -168,12 +182,31 @@ class Finder:
                 "web": self.web.best(web, middle + 0.45 * reach)}
 
 
+def heard():
+    """What comes in on stdin, until nothing came for a while or it's closed."""
+    if sys.platform != "win32":
+        while select.select([0], [], [], IDLE)[0]:
+            if not (data := os.read(0, 1 << 16)):
+                return
+            yield data
+        return
+    came = queue.Queue()                        # Windows can't wait for a pipe with a time limit
+
+    def listen():
+        while data := os.read(0, 1 << 16):
+            came.put(data)
+        came.put(b"")
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        while data := came.get(timeout=IDLE):
+            yield data
+    except queue.Empty:
+        pass
+
+
 def find():
     finder, buffer = None, b""
-    while select.select([0], [], [], IDLE)[0]:
-        data = os.read(0, 1 << 16)
-        if not data:
-            break
+    for data in heard():
         *lines, buffer = (buffer + data).split(b"\n")
         if not lines:
             continue

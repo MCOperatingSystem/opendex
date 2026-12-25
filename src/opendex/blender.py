@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -25,6 +26,8 @@ TAKES = {"fbx", "obj", "gltf", "glb", "stl", "ply", "dae", "abc", "usd", "usda",
 
 def running():
     """The program file of a Blender that's open now, or ''."""
+    if sys.platform == "win32":
+        return _running_windows()
     for link in glob.glob("/proc/[0-9]*/exe"):
         try:
             exe = os.readlink(link)
@@ -35,6 +38,33 @@ def running():
     return ""
 
 
+def _running_windows():
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    ids, got = (ctypes.c_uint32 * 8192)(), ctypes.c_uint32()
+    kernel.K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(got))
+    for pid in ids[:got.value // 4]:
+        handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, pid))    # only to ask its name
+        if handle:
+            name, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint32(1024)
+            ok = kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+            kernel.CloseHandle(handle)
+            if ok and os.path.basename(name.value).lower() == "blender.exe":
+                return name.value
+    return ""
+
+
+def _installed_windows():
+    """Where Blender's installer and Steam put it, the newest first."""
+    found = []
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = glob.escape(os.environ.get(var) or "C:\\Program Files")
+        found += glob.glob(os.path.join(base, "Blender Foundation", "Blender*", "blender.exe"))
+        found += glob.glob(os.path.join(base, "Steam", "steamapps", "common", "Blender", "blender.exe"))
+    return sorted(dict.fromkeys(found), key=lambda p: _number(os.path.basename(os.path.dirname(p))), reverse=True)
+
+
 def commands():
     """How to start each Blender on this computer."""
     found = []
@@ -43,6 +73,8 @@ def commands():
         found.append([exe])
     if shutil.which("blender"):
         found.append([shutil.which("blender")])
+    if sys.platform == "win32":
+        found += [[p] for p in _installed_windows()]
     if shutil.which("flatpak") and any(os.path.isdir(os.path.join(d, FLATPAK)) for d in (
             "/var/lib/flatpak/app", os.path.expanduser("~/.local/share/flatpak/app"))):
         found.append(["flatpak", "run", f"--filesystem={paths.DATA}:ro", FLATPAK])
@@ -85,7 +117,10 @@ def folders(exe=""):
     add-on itself said it is."""
     v = version_of(exe)
     config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    found = [f for h in (os.path.join(config, "blender"), os.path.expanduser(f"~/.var/app/{FLATPAK}/config/blender"))
+    homes = [os.path.join(config, "blender"), os.path.expanduser(f"~/.var/app/{FLATPAK}/config/blender")]
+    if sys.platform == "win32":
+        homes = [os.path.join(os.environ.get("APPDATA", ""), "Blender Foundation", "Blender")]
+    found = [f for h in homes
              for f in glob.glob(f"{h}/{v or '*'}/extensions/user_default/{ADDON}")]
     for path in glob.glob(os.path.join(glob.escape(paths.DATA), "blender-*.json")):
         try:

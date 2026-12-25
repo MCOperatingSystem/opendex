@@ -191,9 +191,14 @@ def scan(root, db, emit, full=False):
 
 def step_aside():
     """Only use the processor and the drive when nothing else wants them."""
+    import ctypes
+    if sys.platform == "win32":
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), 0x40)      # idle
+        return
     try:
         os.nice(14)
-        import ctypes
         call = {"x86_64": 251, "aarch64": 30}.get(os.uname().machine)
         if call:                                # ioprio_set(this process, idle)
             ctypes.CDLL(None).syscall(call, 1, 0, 3 << 13)

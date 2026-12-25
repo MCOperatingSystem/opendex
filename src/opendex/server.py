@@ -78,10 +78,10 @@ class Handler(BaseHTTPRequestHandler):
         rest = urllib.parse.unquote(parts[3], errors="surrogateescape")
         if parts[2] == "web":
             path = os.path.realpath(os.path.join(paths.WEB, rest))
-            if not path.startswith(os.path.realpath(paths.WEB) + "/"):
+            if not path.startswith(os.path.realpath(paths.WEB) + os.sep):
                 return self.fail()
         elif parts[2] == "file":
-            path = "/" + rest
+            path = rest if os.name == "nt" else "/" + rest     # C:/...
         else:
             return self.fail()
         limit = urllib.parse.parse_qs(url.query).get("max", ["0"])[0]
@@ -140,5 +140,6 @@ class Server(ThreadingHTTPServer):
         return self.base + "web/render.html"
 
     def url(self, path, limit=0):
-        quoted = urllib.parse.quote(path.lstrip("/").encode("utf-8", "surrogateescape"))
+        path = path.replace("\\", "/") if os.name == "nt" else path.lstrip("/")
+        quoted = urllib.parse.quote(path.encode("utf-8", "surrogateescape"))
         return self.base + "file/" + quoted + (f"?max={limit}" if limit else "")

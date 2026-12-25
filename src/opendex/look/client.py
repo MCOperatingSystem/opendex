@@ -231,7 +231,7 @@ class Look(QObject):
     def run(self, what, heard, ended):
         p = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONPATH", os.path.dirname(paths.WEB.rsplit("/", 1)[0]))
+        env.insert("PYTHONPATH", os.path.dirname(os.path.dirname(paths.WEB)))
         env.insert("PYTHONIOENCODING", "utf-8")
         env.insert("ORT_DISABLE_TELEMETRY", "1")
         env.insert("OPENBLAS_NUM_THREADS", "1")
