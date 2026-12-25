@@ -38,16 +38,20 @@ def open_index(path=None):
 
 def _open(path):
     db = sqlite3.connect(path, timeout=30)
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA synchronous=NORMAL")
-    db.execute("CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY, root TEXT, mtime INTEGER,"
-               " subdirs TEXT, assets TEXT)")
-    db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
-    row = db.execute("SELECT value FROM meta WHERE key='rules'").fetchone()
-    if not row or row[0] != RULES:
-        db.execute("UPDATE dirs SET mtime=-1")
-        db.execute("INSERT OR REPLACE INTO meta VALUES ('rules', ?)", (RULES,))
-        db.commit()
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("CREATE TABLE IF NOT EXISTS dirs (path TEXT PRIMARY KEY, root TEXT, mtime INTEGER,"
+                   " subdirs TEXT, assets TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        row = db.execute("SELECT value FROM meta WHERE key='rules'").fetchone()
+        if not row or row[0] != RULES:
+            db.execute("UPDATE dirs SET mtime=-1")
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('rules', ?)", (RULES,))
+            db.commit()
+    except sqlite3.DatabaseError:
+        db.close()                          # Windows can't remove an open file
+        raise
     return db
 
 
