@@ -11,6 +11,7 @@ import re
 import sqlite3
 import struct
 import sys
+import time
 import urllib.parse
 
 from . import archive, paths
@@ -175,8 +176,11 @@ def scan(root, db, emit, full=False):
                 if old:                             # can't be read right now: keep what we had
                     seen.add(path)
                 continue
+            # Changed just now: another change in the same tick of the drive's clock (2 seconds on
+            # an exFAT stick) would look the same, so it's read once more next time.
+            fresh = abs(time.time_ns() - st.st_mtime_ns) < 3 * 10**9
             db.execute("INSERT OR REPLACE INTO dirs VALUES (?,?,?,?,?)",
-                       (path, root, st.st_mtime_ns, json.dumps(subdirs), json.dumps(assets)))
+                       (path, root, -1 if fresh else st.st_mtime_ns, json.dumps(subdirs), json.dumps(assets)))
             emit({"dir": path, "root": root, "assets": assets})
             done += 1
             if done % 200 == 0:

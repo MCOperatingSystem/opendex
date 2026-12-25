@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -26,6 +27,11 @@ class Folder(unittest.TestCase):
             os.makedirs(os.path.dirname(p), exist_ok=True)
             open(p, "w").close()
 
+    def age(self):
+        """As if everything here was made a while ago."""
+        for d, _, _ in os.walk(self.root):
+            os.utime(d, (1e9, 1e9))
+
     def scan(self):
         out = []
         ok = scan.scan(self.root, self.db, out.append)
@@ -35,6 +41,7 @@ class Folder(unittest.TestCase):
 class Scan(Folder):
     def test_only_changes_are_read(self):
         self.touch("a/x_diff.jpg", "a/x_nor.jpg", "b/c/tree.fbx")
+        self.age()
         self.assertEqual(set(self.scan()[1]), {".", "a", "b", "b/c"})
         self.assertEqual(self.scan(), (True, {}))
         self.touch("b/c/bush.fbx")
@@ -43,6 +50,15 @@ class Scan(Folder):
         gone = self.scan()[1]
         self.assertIsNone(gone["b"])
         self.assertIsNone(gone["b/c"])
+
+    def test_two_changes_in_one_tick_of_the_clock(self):
+        self.touch("tree.fbx")
+        now = time.time()
+        os.utime(self.root, (now, now))
+        self.scan()
+        self.touch("bush.fbx")
+        os.utime(self.root, (now, now))
+        self.assertEqual([len(a) for a in self.scan()[1].values()], [2])
 
     def test_unplugged_drive_is_kept(self):
         self.touch("tree.fbx")
