@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QChe
                              QVBoxLayout, QWidget)
 
 from . import archive, batch, blender, collect, online, paths, scan
+from .dark_mode import apply_color_scheme
 from .library import TYPES, Library, search
 from .look import files as look_files
 from .look.client import Look
@@ -2049,6 +2050,7 @@ def main():
     QApplication.setApplicationDisplayName("OpenDex")
     QApplication.setDesktopFileName("opendex")
     app = QApplication(sys.argv)
+    apply_color_scheme(app)
     app.setWindowIcon(QIcon.fromTheme("folder-image"))
     w = Window()
     for a in sys.argv[1:]:
