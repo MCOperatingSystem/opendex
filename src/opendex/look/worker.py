@@ -10,6 +10,7 @@ import os
 import queue
 import select
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -62,6 +63,8 @@ def on_battery():
     if sys.platform == "win32":
         status = (ctypes.c_ubyte * 12)()        # SYSTEM_POWER_STATUS: the first byte is 0 on battery
         return bool(ctypes.WinDLL("kernel32").GetSystemPowerStatus(status)) and status[0] == 0
+    if sys.platform == "darwin":
+        return "'Battery Power'" in subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
     kinds = {}
     for d in glob.glob("/sys/class/power_supply/*"):
         try:

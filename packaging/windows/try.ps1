@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Stop"
 # a real window: the tests before this run without one
 $env:QT_QPA_PLATFORM = $env:QTWEBENGINE_CHROMIUM_FLAGS = $null
-$setup = Get-ChildItem out\*-windows-setup.exe | Select-Object -First 1
+$setup = Get-ChildItem out\*-setup.exe | Select-Object -First 1
 $p = Start-Process $setup.FullName "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$env:RUNNER_TEMP\setup.log" -PassThru -Wait
 if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; throw "the installer failed: $($p.ExitCode)" }
 $app = "$env:LOCALAPPDATA\Programs\OpenDex"
