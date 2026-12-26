@@ -9,6 +9,7 @@ import mimetypes
 import os
 import shutil
 import threading
+import time
 import urllib.parse
 import zipfile
 
@@ -30,6 +31,7 @@ IMAGES = WEB_IMAGES | {".tif", ".tiff", ".tga", ".psd", ".dds"}
 settings = paths.load_settings()
 lib = library.Library()
 _by_id, _items, _choices, _queue = {}, {}, {}, []
+_listed = set()         # the sites whose whole list is in _items
 _lock = threading.RLock()
 _scan = threading.Lock()
 _decode = threading.Semaphore(2)
@@ -292,20 +294,27 @@ def serve(path, query):
 def online_find(text="", kind=""):
     """[id, name, about, picture] of the free assets, newest first."""
     wrong = []
-    if not _items:
-        def get(name):
+
+    def get(name):
+        for again in (True, False):
             try:
                 got, bad = online.LISTS[name]()
                 _items.update({i.id: i for i in got})
-                if bad:
-                    wrong.append(bad)
+                if not bad:
+                    _listed.add(name)
+                    return
             except Exception as e:  # noqa: BLE001
-                wrong.append(e)
-        work = [threading.Thread(target=get, args=(n,)) for n in online.LISTS]
-        [t.start() for t in work]
-        [t.join() for t in work]
-        if not _items:
-            raise phone.Problem(online.explain(wrong[0]))
+                bad = e
+            if again:
+                time.sleep(1.5)
+        print(name, "didn't answer:", repr(bad))
+        wrong.append(bad)
+    # (a site that didn't answer is asked again next time)
+    work = [threading.Thread(target=get, args=(n,)) for n in online.LISTS if n not in _listed]
+    [t.start() for t in work]
+    [t.join() for t in work]
+    if not _items:
+        raise phone.Problem(online.explain(wrong[0]))
     words = text.lower().split()
     out = [i for i in _items.values() if (not kind or i.type == kind) and all(w in i.low for w in words)]
     new = {s: sorted((i for i in out if i.source == s), key=lambda i: -i.date) for s in online.SOURCES}
