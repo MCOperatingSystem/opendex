@@ -204,7 +204,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -q PyQt6 PyQt6-WebEngine
           PYTHONPATH=tests python -m unittest -v test_naming test_library test_collect test_parts test_batch
-          python tests/smoke.py
+          QT_QPA_PLATFORM=cocoa python tests/smoke.py
       - uses: Kinggregv2/MCOS-store/mac-kit@claude/project-thread-heu1pu
         with:
           name: OpenDex
