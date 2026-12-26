@@ -11,7 +11,7 @@ home = os.environ["HOME"] = tempfile.mkdtemp()
 for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
     os.environ.pop(v, None)
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = ("--no-sandbox --enable-unsafe-swiftshader --ignore-gpu-blocklist "
-                                            "--disable-gpu-compositing")
+                                            "--disable-gpu-compositing " + os.environ.get("SMOKE_FLAGS", ""))
 
 from PyQt6.QtCore import QTimer  # noqa: E402
 from PyQt6.QtGui import QColor, QImage  # noqa: E402
