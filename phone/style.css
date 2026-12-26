@@ -1,0 +1,32 @@
+.side { padding: 0 4px; }
+.side:empty { display: none; }
+.chips.line { flex-wrap: nowrap; overflow-x: auto; margin-left: -16px; margin-right: -16px; padding: 2px 16px; }
+.chips.line:empty { display: none; }
+.chips.line::-webkit-scrollbar { display: none; }
+.chips.line .chip { flex: none; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 14px 10px; }
+.grid .empty, .grid .wide { grid-column: 1 / -1; }
+.tile { min-width: 0; }
+.tile span { display: block; }
+.pic { position: relative; width: 100%; padding-top: 100%; border-radius: 18px; overflow: hidden; background: var(--card); }
+.pic img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+.pic > .icon { position: absolute; left: calc(50% - 16px); top: calc(50% - 16px); width: 32px; height: 32px; color: var(--dim); opacity: .6; }
+.have { position: absolute; right: 6px; top: 6px; width: 26px; height: 26px; border-radius: 13px; background: var(--main); color: var(--on-main); padding: 4px; }
+.have svg { width: 18px; height: 18px; }
+.tile .name { font-size: 14px; font-weight: 500; padding: 6px 4px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .about { font-size: 12px; color: var(--dim); padding: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer { position: fixed; left: -400px; top: 0; width: 320px; height: 320px; border: 0; }
+.view { position: relative; height: 52vh; border-radius: 24px; overflow: hidden; background: #17191c; display: flex; align-items: center; justify-content: center; color: #ddd; }
+.view iframe { width: 100%; height: 100%; border: 0; }
+.view img { max-width: 100%; max-height: 100%; }
+.view > .icon { width: 72px; height: 72px; opacity: .5; }
+.old { position: absolute; left: 12px; right: 12px; bottom: 12px; font-size: 13px; text-align: center; background: rgba(0,0,0,.6); border-radius: 12px; padding: 8px; }
+.offer { display: flex; align-items: center; }
+.offer img { width: 96px; height: 96px; object-fit: cover; border-radius: 18px; margin-right: 16px; background: var(--high); }
+.sizes { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+.sizeb { min-height: 60px; border-radius: 16px; background: var(--tonal); text-align: center; }
+.sizeb b { display: block; }
+.sizeb span { font-size: 13px; opacity: .8; }
+.sizeb.on { background: var(--main); color: var(--on-main); }
+.down { display: flex; align-items: center; }
+.down .mid { flex: 1; min-width: 0; }

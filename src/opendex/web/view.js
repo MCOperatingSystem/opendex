@@ -7,7 +7,10 @@ import { EXRLoader } from './three/loaders/EXRLoader.js';
 import { HDRLoader } from './three/loaders/HDRLoader.js';
 import { TGALoader } from './three/loaders/TGALoader.js';
 
-const say = (what, data = {}) => console.log('AS:' + JSON.stringify({ what, ...data }));
+const say = (what, data = {}) => {
+  console.log('AS:' + JSON.stringify({ what, ...data }));
+  if (parent !== window) parent.postMessage({ what, ...data }, location.origin);     // (the phone app's screens)
+};
 const canvas = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power', preserveDrawingBuffer: true });
 renderer.toneMapping = THREE.NeutralToneMapping;

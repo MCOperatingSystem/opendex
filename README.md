@@ -33,6 +33,12 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 MC OS, Fedora, Debian, Ubuntu, Arch: from the MCOS Store. Windows: get `opendex-…-windows-setup.exe` from
 [Releases](https://github.com/MCOperatingSystem/opendex/releases/latest) and open it.
 
+**Phone:** install it with MCOS Updater, or take `opendex-VERSION.apk` from
+[Releases](https://github.com/MCOperatingSystem/opendex/releases/latest). It finds and previews what's on the phone,
+with the same 3D view, and downloads from the free sites. Search by look and Archive mode are only on the
+computer. It's in `phone/`, built with
+[the MCOS phone kit](https://github.com/Kinggregv2/MCOS-store/tree/main/phone-kit).
+
 ## Easy on the computer
 
 - Only what's on screen gets a preview, one at a time, with a rest after each. It's made once and
@@ -57,7 +63,7 @@ MC OS, Fedora, Debian, Ubuntu, Arch: from the MCOS Store. Windows: get `opendex-
 | `src/opendex/collect.py` | archive mode: picking whole categories |
 | `src/opendex/archive.py` | looks into zips and unpacks them |
 | `src/opendex/library.py` | search, and finding a model's textures |
-| `src/opendex/render.py`, `web/` | previews and the 3D viewer (three.js) |
+| `src/opendex/render.py`, `specs.py`, `web/` | previews and the 3D viewer (three.js) |
 | `src/opendex/online.py` | Poly Haven and ambientCG |
 | `src/opendex/look/` | search by look: `worker.py` does the work, `client.py` is the window's side |
 | `tools/` | how its model is made and what it learned about 3D assets |
