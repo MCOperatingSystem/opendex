@@ -207,7 +207,7 @@ jobs:
           # (GitHub's Intel Mac has no graphics card and Qt's browser on Mac can't draw 3D without one)
           if [[ $(uname -m) == x86_64 ]]; then export SMOKE_NO_3D=1; fi
           QT_QPA_PLATFORM=cocoa python tests/smoke.py
-      - uses: Kinggregv2/MCOS-store/mac-kit@claude/project-thread-heu1pu
+      - uses: Kinggregv2/MCOS-store/mac-kit@main
         with:
           name: OpenDex
           slug: opendex
