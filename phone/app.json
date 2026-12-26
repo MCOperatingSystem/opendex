@@ -1,0 +1,9 @@
+{
+  "id": "org.mcos.opendex",
+  "name": "OpenDex",
+  "apk": "opendex",
+  "python": ["../src/opendex"],
+  "data": {"../src/opendex/web": "web"},
+  "pip": ["pillow"],
+  "permissions": ["READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE"]
+}

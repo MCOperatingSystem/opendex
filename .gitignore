@@ -1,4 +1,4 @@
-__pycache__/
-/out/
-/dist/
 /build-win/
+/dist/
+/out/
+__pycache__/

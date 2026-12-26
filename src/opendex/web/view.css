@@ -12,3 +12,4 @@ canvas { position: absolute; inset: 0; display: block; outline: none; }
 #strip button { width: 56px; height: 56px; padding: 0; border: 2px solid #3a3d42; border-radius: 6px;
   background: #24272b center / cover; color: #ddd; font: 11px system-ui, sans-serif; cursor: pointer; }
 #strip button.on { border-color: #3daee9; }
+@media (max-width: 600px) { #strip { justify-content: flex-start; overflow-x: auto; padding: 0 12px; } #strip button { flex: none; } }
