@@ -11,7 +11,7 @@ home = os.environ["HOME"] = tempfile.mkdtemp()
 for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
     os.environ.pop(v, None)
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = ("--no-sandbox --enable-unsafe-swiftshader --ignore-gpu-blocklist "
-                                            "--disable-gpu-compositing " + os.environ.get("SMOKE_FLAGS", ""))
+                                            "--disable-gpu-compositing")
 
 from PyQt6.QtCore import QTimer  # noqa: E402
 from PyQt6.QtGui import QColor, QImage  # noqa: E402
@@ -36,7 +36,7 @@ w.show()
 w.add_root(lib)
 shown = []
 w.viewer.said.connect(shown.append)
-left = [600]
+left = [150 if os.environ.get("SMOKE_NO_3D") else 600]
 
 
 def check():
@@ -57,10 +57,14 @@ qa.exec()
 pictures = {a.name: w.local.cards.pictures.get(a.id) for a in w.lib.all()}
 print({n: bool(p) for n, p in pictures.items()}, shown)
 assert set(pictures) == {"Red_Wall", "holiday", "box"}, "didn't find the right assets"
-assert all(pictures.values()), "a preview is missing"
-middle = pictures["Red_Wall"].toImage().pixelColor(160, 160)
-assert middle.red() > 2 * middle.blue() > 0, f"the material isn't red: {middle.name()}"
-assert any(m["what"] == "shown" for m in shown), "the big viewer didn't show the material"
+if os.environ.get("SMOKE_NO_3D"):       # a machine without a graphics card, where the browser can't draw 3D
+    assert pictures["holiday"], "the picture's preview is missing"
+    print("no graphics card here: the 3D previews weren't checked")
+else:
+    assert all(pictures.values()), "a preview is missing"
+    middle = pictures["Red_Wall"].toImage().pixelColor(160, 160)
+    assert middle.red() > 2 * middle.blue() > 0, f"the material isn't red: {middle.name()}"
+    assert any(m["what"] == "shown" for m in shown), "the big viewer didn't show the material"
 w.local.search.setText("red wa")
 w.apply()
 assert [a.name for a in w.local.cards.items] == ["Red_Wall"], "search is wrong"
