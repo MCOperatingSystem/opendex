@@ -207,6 +207,8 @@ def step_aside():
         return
     try:
         os.nice(14)
+        if sys.platform != "linux":
+            return
         call = {"x86_64": 251, "aarch64": 30}.get(os.uname().machine)
         if call:                                # ioprio_set(this process, idle)
             ctypes.CDLL(None).syscall(call, 1, 0, 3 << 13)

@@ -13,7 +13,7 @@ hidden += collect_submodules("opendex")
 datas += [(os.path.join(src, "opendex", "web"), "opendex/web"), (os.path.join(src, "opendex", "look", "files.json"), "opendex/look"),
           (os.path.join(root, "blender", "opendex_drop"), "blender/opendex_drop")]
 # search by look downloads onnxruntime, which needs these
-for name in ("msvcp140*.dll", "vcruntime140*.dll"):
+for name in ("msvcp140*.dll", "vcruntime140*.dll") if sys.platform == "win32" else ():
     binaries += [(f, ".") for f in glob.glob(os.path.join(os.environ["SystemRoot"], "System32", name))]
 # the whole standard library: numpy is downloaded later and may need any of it
 for m in sys.stdlib_module_names - {"antigravity", "this", "idlelib", "lib2to3", "tkinter", "turtle", "turtledemo", "test"}:

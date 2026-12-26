@@ -28,6 +28,9 @@ def running():
     """The program file of a Blender that's open now, or ''."""
     if sys.platform == "win32":
         return _running_windows()
+    if sys.platform == "darwin":
+        said = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, errors="replace").stdout
+        return next((p for p in said.splitlines() if p.endswith("/Contents/MacOS/Blender")), "")
     for link in glob.glob("/proc/[0-9]*/exe"):
         try:
             exe = os.readlink(link)
@@ -75,6 +78,9 @@ def commands():
         found.append([shutil.which("blender")])
     if sys.platform == "win32":
         found += [[p] for p in _installed_windows()]
+    if sys.platform == "darwin":
+        for base in ("/Applications", os.path.expanduser("~/Applications")):
+            found += [[p] for p in sorted(glob.glob(f"{glob.escape(base)}/Blender*.app/Contents/MacOS/Blender"), reverse=True)]
     if shutil.which("flatpak") and any(os.path.isdir(os.path.join(d, FLATPAK)) for d in (
             "/var/lib/flatpak/app", os.path.expanduser("~/.local/share/flatpak/app"))):
         found.append(["flatpak", "run", f"--filesystem={paths.DATA}:ro", FLATPAK])
@@ -120,6 +126,8 @@ def folders(exe=""):
     homes = [os.path.join(config, "blender"), os.path.expanduser(f"~/.var/app/{FLATPAK}/config/blender")]
     if sys.platform == "win32":
         homes = [os.path.join(os.environ.get("APPDATA", ""), "Blender Foundation", "Blender")]
+    if sys.platform == "darwin":
+        homes = [os.path.expanduser("~/Library/Application Support/Blender")]
     found = [f for h in homes
              for f in glob.glob(f"{h}/{v or '*'}/extensions/user_default/{ADDON}")]
     for path in glob.glob(os.path.join(glob.escape(paths.DATA), "blender-*.json")):

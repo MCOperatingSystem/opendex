@@ -71,6 +71,13 @@ def _pick(name):
             if parts[-1] == "win_" + platform.machine().lower():
                 return f["url"], f["size"], f["digests"]["sha256"]
             continue
+        if sys.platform == "darwin":
+            # every tag names the oldest macOS it runs on
+            mac = tuple(int(n) for n in platform.mac_ver()[0].split(".")[:2])
+            for a, b, machine in re.findall(r"macosx_(\d+)_(\d+)_(\w+?)(?:\.|$)", parts[-1]):
+                if machine in (platform.machine(), "universal2") and (int(a), int(b)) <= mac:
+                    return f["url"], f["size"], f["digests"]["sha256"]
+            continue
         for a, b, machine in re.findall(r"manylinux_(\d+)_(\d+)_(\w+?)(?:\.|$)", parts[-1]):
             if machine == platform.machine() and (int(a), int(b)) <= libc:
                 return f["url"], f["size"], f["digests"]["sha256"]

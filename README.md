@@ -31,7 +31,12 @@ Poliigon. Free and open source, runs on Linux, nothing leaves your computer.
 ## Install
 
 MC OS, Fedora, Debian, Ubuntu, Arch: from the MCOS Store. Windows: get `opendex-…-windows-setup.exe` from
-[Releases](https://github.com/MCOperatingSystem/opendex/releases/latest) and open it.
+[Releases](https://github.com/MCOperatingSystem/opendex/releases/latest) and open it
+(`…-windows-arm64-setup.exe` on a PC with an ARM processor).
+
+**Mac (not tested):** `opendex-…-mac-apple-silicon-untested.dmg`, or `mac-intel` for an Intel Mac, from
+[Releases](https://github.com/MCOperatingSystem/opendex/releases/latest). Nobody has tried it on a real
+Mac, so parts of it may not work. macOS 14 or newer; the first time, allow it in System Settings > Privacy & Security.
 
 **Phone:** install it with MCOS Updater, or take `opendex-VERSION.apk` from
 [Releases](https://github.com/MCOperatingSystem/opendex/releases/latest). It finds and previews what's on the phone,
