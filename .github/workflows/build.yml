@@ -169,6 +169,9 @@ jobs:
           $env:PYTHONPATH = "$PWD\tests"
           python -m unittest -v test_naming test_library test_collect test_parts test_batch
           python tests/smoke.py
+      - uses: Kinggregv2/MCOS-store/windows-kit@main  # the MCOS signature
+        with:
+          key: ${{ github.event_name != 'pull_request' && secrets.MCOS_SIGNING_KEY || '' }}
       - name: Build the installer
         shell: pwsh
         run: packaging/windows/build.ps1 -Version ${{ needs.version.outputs.version }}
